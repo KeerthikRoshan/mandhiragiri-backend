@@ -206,9 +206,8 @@ const processSinglePushJob = async (job, { workerLeaseToken, fcmClient = messagi
   // 4. Dispatch FCM to each pending device
   let fcmAcceptedCount = 0;
   let lastErrorMessage = null;
-  const isUrgent = job.event_type === 'BOOKING_10M_REMINDER' || job.event_type === 'BOOKING_5M_REMINDER' || job.event_type === 'BOOKING_1H_REMINDER' || job.event_type === 'BOOKING_COMPLETED';
-  const isAlarm = job.event_type === 'BOOKING_10M_REMINDER' || job.event_type === 'BOOKING_5M_REMINDER';
-  const channelId = isUrgent ? 'mandhiragiri_reminder_channel' : 'mandhiragiri_default_channel';
+  const isReminder = job.event_type?.startsWith('BOOKING_') || job.event_type === 'BOOKING_COMPLETED';
+  const channelId = isReminder ? 'mandhiragiri_reminder_channel' : 'mandhiragiri_default_channel';
 
   for (const delivery of pendingDeliveries) {
     const message = {
@@ -233,7 +232,6 @@ const processSinglePushJob = async (job, { workerLeaseToken, fcmClient = messagi
         titleTa: String(job.title_ta || ''),
         bodyTa: String(job.body_ta || ''),
         reminderType: String(job.event_type || ''),
-        isAlarm: isAlarm ? 'true' : 'false',
         correlationId: String(correlationId || '')
       },
       android: {
@@ -241,7 +239,7 @@ const processSinglePushJob = async (job, { workerLeaseToken, fcmClient = messagi
         notification: {
           channelId,
           sound: 'default',
-          priority: isUrgent ? 'max' : 'high',
+          priority: 'high',
           defaultSound: true,
           defaultVibrateTimings: true
         }
