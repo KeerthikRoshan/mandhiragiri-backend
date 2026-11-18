@@ -117,33 +117,46 @@ describe('Issue 3: Staff Role Financial Sanitization', () => {
   });
 });
 
-describe('Issue 5: 24h, 1h, and 10m Booking Reminders', () => {
-  test('calculates 24h, 1h, and 10m reminder times correctly', () => {
-    // Event at 2026-12-01 10:00:00 IST
+describe('Issue 5: 5D, 4D, 3D, 2D, 1D, 1H, and 10M Booking Reminders', () => {
+  test('calculates exact reminder schedule for 22-11-2026 at 10:00 AM', () => {
+    // Booking on 22-11-2026 at 10:00 AM Asia/Kolkata
+    // Calculated from controlled time: 16-11-2026 00:00:00 IST
     const schedule = calculateReminderSchedule({
-      dateKey: '2026-12-01',
+      dateKey: '2026-11-22',
       startTime: '10:00:00',
-      now: new Date('2026-11-20T00:00:00Z')
+      now: new Date('2026-11-16T00:00:00+05:30')
     });
 
-    assert.ok(schedule.shouldSchedule24h, 'Should schedule 24h for event in 11 days');
-    assert.ok(schedule.shouldSchedule1h, 'Should schedule 1h for event in 11 days');
-    assert.ok(schedule.shouldSchedule10m, 'Should schedule 10m for event in 11 days');
+    // 5 days before: 17-11-2026, 10:00 AM
+    assert.ok(schedule.shouldSchedule5d);
+    assert.equal(schedule.scheduledAt5d.toISOString(), new Date('2026-11-17T10:00:00+05:30').toISOString());
 
-    // Difference between eventStart and scheduledAt10m must be exactly 10 minutes (600,000 ms)
-    const diff10m = schedule.eventStart.getTime() - schedule.scheduledAt10m.getTime();
-    assert.equal(diff10m, 10 * 60 * 1000);
+    // 4 days before: 18-11-2026, 10:00 AM
+    assert.ok(schedule.shouldSchedule4d);
+    assert.equal(schedule.scheduledAt4d.toISOString(), new Date('2026-11-18T10:00:00+05:30').toISOString());
 
-    // Difference between eventStart and scheduledAt1h must be exactly 1 hour (3,600,000 ms)
-    const diff1h = schedule.eventStart.getTime() - schedule.scheduledAt1h.getTime();
-    assert.equal(diff1h, 60 * 60 * 1000);
+    // 3 days before: 19-11-2026, 10:00 AM
+    assert.ok(schedule.shouldSchedule3d);
+    assert.equal(schedule.scheduledAt3d.toISOString(), new Date('2026-11-19T10:00:00+05:30').toISOString());
 
-    // Difference between eventStart and scheduledAt24h must be exactly 24 hours (86,400,000 ms)
-    const diff24h = schedule.eventStart.getTime() - schedule.scheduledAt24h.getTime();
-    assert.equal(diff24h, 24 * 60 * 60 * 1000);
+    // 2 days before: 20-11-2026, 10:00 AM
+    assert.ok(schedule.shouldSchedule2d);
+    assert.equal(schedule.scheduledAt2d.toISOString(), new Date('2026-11-20T10:00:00+05:30').toISOString());
+
+    // 1 day before: 21-11-2026, 10:00 AM
+    assert.ok(schedule.shouldSchedule1d);
+    assert.equal(schedule.scheduledAt1d.toISOString(), new Date('2026-11-21T10:00:00+05:30').toISOString());
+
+    // 1 hour before: 22-11-2026, 9:00 AM
+    assert.ok(schedule.shouldSchedule1h);
+    assert.equal(schedule.scheduledAt1h.toISOString(), new Date('2026-11-22T09:00:00+05:30').toISOString());
+
+    // 10 minutes before: 22-11-2026, 9:50 AM
+    assert.ok(schedule.shouldSchedule10m);
+    assert.equal(schedule.scheduledAt10m.toISOString(), new Date('2026-11-22T09:50:00+05:30').toISOString());
   });
 
-  test('schedules only enabled reminder toggles', async () => {
+  test('schedules all 7 reminders when days5, hours1, and minutes10 are enabled', async () => {
     const executedQueries = [];
     const mockClient = {
       async execute(sql, params) {
@@ -152,41 +165,129 @@ describe('Issue 5: 24h, 1h, and 10m Booking Reminders', () => {
       }
     };
 
-    // User disabled 1h reminder, enabled 24h and 10m
     const jobs = await scheduleBookingReminders(mockClient, {
-      bookingId: 99,
-      dateKey: '2026-12-01',
+      bookingId: 101,
+      dateKey: '2026-11-22',
       startTime: '10:00:00',
       scheduleVersion: 1,
       reminderSettings: {
-        hours24: true,
-        hours1: false,
+        days5: true,
+        hours1: true,
         minutes10: true
       },
-      now: new Date('2026-11-20T00:00:00Z')
+      now: new Date('2026-11-16T00:00:00+05:30')
     });
 
-    assert.equal(jobs.length, 2);
-    assert.equal(jobs[0].jobType, 'BOOKING_24H_REMINDER');
-    assert.equal(jobs[1].jobType, 'BOOKING_10M_REMINDER');
+    assert.equal(jobs.length, 7);
+    assert.equal(jobs[0].jobType, 'BOOKING_5D_REMINDER');
+    assert.equal(jobs[1].jobType, 'BOOKING_4D_REMINDER');
+    assert.equal(jobs[2].jobType, 'BOOKING_3D_REMINDER');
+    assert.equal(jobs[3].jobType, 'BOOKING_2D_REMINDER');
+    assert.equal(jobs[4].jobType, 'BOOKING_1D_REMINDER');
+    assert.equal(jobs[5].jobType, 'BOOKING_1H_REMINDER');
+    assert.equal(jobs[6].jobType, 'BOOKING_10M_REMINDER');
+
+    // Verify idempotency keys have correct offsets
+    assert.equal(jobs[0].idempotencyKey, 'booking_101_version_1_5D');
+    assert.equal(jobs[1].idempotencyKey, 'booking_101_version_1_4D');
+    assert.equal(jobs[2].idempotencyKey, 'booking_101_version_1_3D');
+    assert.equal(jobs[3].idempotencyKey, 'booking_101_version_1_2D');
+    assert.equal(jobs[4].idempotencyKey, 'booking_101_version_1_1D');
+    assert.equal(jobs[5].idempotencyKey, 'booking_101_version_1_1H');
+    assert.equal(jobs[6].idempotencyKey, 'booking_101_version_1_10M');
   });
 
-  test('formats bilingual 10M reminder outbox content properly', () => {
+  test('schedules only enabled reminder controls independently', async () => {
+    const mockClient = {
+      async execute() {
+        return [{ insertId: 1, affectedRows: 1 }];
+      }
+    };
+
+    // Case A: days5 disabled -> only 1H and 10M scheduled (2 jobs)
+    const jobsNoDays5 = await scheduleBookingReminders(mockClient, {
+      bookingId: 101,
+      dateKey: '2026-11-22',
+      startTime: '10:00:00',
+      reminderSettings: { days5: false, hours1: true, minutes10: true },
+      now: new Date('2026-11-16T00:00:00+05:30')
+    });
+    assert.equal(jobsNoDays5.length, 2);
+    assert.equal(jobsNoDays5[0].jobType, 'BOOKING_1H_REMINDER');
+    assert.equal(jobsNoDays5[1].jobType, 'BOOKING_10M_REMINDER');
+
+    // Case B: hours1 disabled -> 5 daily + 10M scheduled (6 jobs)
+    const jobsNoHours1 = await scheduleBookingReminders(mockClient, {
+      bookingId: 101,
+      dateKey: '2026-11-22',
+      startTime: '10:00:00',
+      reminderSettings: { days5: true, hours1: false, minutes10: true },
+      now: new Date('2026-11-16T00:00:00+05:30')
+    });
+    assert.equal(jobsNoHours1.length, 6);
+    assert.ok(!jobsNoHours1.some(j => j.jobType === 'BOOKING_1H_REMINDER'));
+
+    // Case C: minutes10 disabled -> 5 daily + 1H scheduled (6 jobs)
+    const jobsNo10m = await scheduleBookingReminders(mockClient, {
+      bookingId: 101,
+      dateKey: '2026-11-22',
+      startTime: '10:00:00',
+      reminderSettings: { days5: true, hours1: true, minutes10: false },
+      now: new Date('2026-11-16T00:00:00+05:30')
+    });
+    assert.equal(jobsNo10m.length, 6);
+    assert.ok(!jobsNo10m.some(j => j.jobType === 'BOOKING_10M_REMINDER'));
+  });
+
+  test('does not schedule missed reminders late', async () => {
+    const mockClient = {
+      async execute() {
+        return [{ insertId: 1, affectedRows: 1 }];
+      }
+    };
+
+    // Current time is 19-11-2026 12:00 PM IST (booking is 22-11-2026 10:00 AM)
+    // 5D (17th 10 AM) and 4D (18th 10 AM) and 3D (19th 10 AM) have ALREADY PASSED!
+    // Only 2D (20th 10 AM), 1D (21st 10 AM), 1H, 10M remain eligible (4 jobs total)
+    const jobs = await scheduleBookingReminders(mockClient, {
+      bookingId: 101,
+      dateKey: '2026-11-22',
+      startTime: '10:00:00',
+      reminderSettings: { days5: true, hours1: true, minutes10: true },
+      now: new Date('2026-11-19T12:00:00+05:30')
+    });
+
+    assert.equal(jobs.length, 4);
+    assert.equal(jobs[0].jobType, 'BOOKING_2D_REMINDER');
+    assert.equal(jobs[1].jobType, 'BOOKING_1D_REMINDER');
+    assert.equal(jobs[2].jobType, 'BOOKING_1H_REMINDER');
+    assert.equal(jobs[3].jobType, 'BOOKING_10M_REMINDER');
+  });
+
+  test('formats bilingual reminder outbox content for all reminder types', () => {
     const payload = {
       bookingId: 99,
       bookingNumber: 'MJ-2026-99',
-      title: 'சுதர்சன ஹோமம்',
+      title: 'கணபதி ஹோமம்',
       clientName: 'கார்த்திகேயன்',
-      dateKey: '2026-12-01',
-      timeSlot: '08:00 AM'
+      dateKey: '2026-11-22',
+      timeSlot: '10:00 AM'
     };
 
-    const content = generateBilingualContent('BOOKING_10M_REMINDER', payload);
+    const content5d = generateBilingualContent('BOOKING_5D_REMINDER', payload);
+    assert.equal(content5d.titleEn, 'Booking Reminder (5 Days Before)');
+    assert.ok(content5d.bodyEn.includes('5 days remaining'));
 
-    assert.equal(content.titleEn, 'Booking Reminder (10 Minutes)');
-    assert.equal(content.titleTa, 'முன்பதிவு நினைவூட்டல் (10 நிமிடங்கள்)');
-    assert.ok(content.bodyEn.includes('begins in 10 minutes at 08:00 AM'));
-    assert.ok(content.bodyTa.includes('இன்னும் 10 நிமிடங்களில் (08:00 AM) தொடங்க உள்ளது'));
-    assert.equal(content.priority, 'urgent');
+    const content1d = generateBilingualContent('BOOKING_1D_REMINDER', payload);
+    assert.equal(content1d.titleEn, 'Booking Reminder (Tomorrow)');
+    assert.ok(content1d.bodyEn.includes('tomorrow'));
+
+    const content1h = generateBilingualContent('BOOKING_1H_REMINDER', payload);
+    assert.equal(content1h.titleEn, 'Booking Reminder (1 Hour)');
+    assert.equal(content1h.priority, 'urgent');
+
+    const content10m = generateBilingualContent('BOOKING_10M_REMINDER', payload);
+    assert.equal(content10m.titleEn, 'Booking Reminder (10 Minutes)');
+    assert.equal(content10m.priority, 'urgent');
   });
 });

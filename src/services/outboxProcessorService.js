@@ -213,13 +213,65 @@ const generateBilingualContent = (eventType, payload = {}) => {
         priority: 'high'
       };
 
-    case 'BOOKING_24H_REMINDER':
+    case 'BOOKING_5D_REMINDER':
       return {
-        titleEn: 'Booking Reminder (24 Hours)',
+        titleEn: 'Booking Reminder (5 Days Before)',
+        bodyEn: clientName
+          ? `${clientName}'s ${title} booking is scheduled for ${dateKey} at ${timeSlot}. (5 days remaining)`
+          : `Booking #${bNum} (${title}) is scheduled for ${dateKey} at ${timeSlot}. (5 days remaining)`,
+        titleTa: 'முன்பதிவு நினைவூட்டல் (5 நாட்களுக்கு முன்)',
+        bodyTa: clientName
+          ? `${clientName} என்பவரின் ${title} முன்பதிவு இன்னும் 5 நாட்களில் (${dateKey}) ${timeSlot} மணிக்கு நடைபெற உள்ளது.`
+          : `முன்பதிவு #${bNum} (${title}) இன்னும் 5 நாட்களில் (${dateKey}) ${timeSlot} மணிக்கு நடைபெற உள்ளது.`,
+        priority: 'high'
+      };
+
+    case 'BOOKING_4D_REMINDER':
+      return {
+        titleEn: 'Booking Reminder (4 Days Before)',
+        bodyEn: clientName
+          ? `${clientName}'s ${title} booking is scheduled for ${dateKey} at ${timeSlot}. (4 days remaining)`
+          : `Booking #${bNum} (${title}) is scheduled for ${dateKey} at ${timeSlot}. (4 days remaining)`,
+        titleTa: 'முன்பதிவு நினைவூட்டல் (4 நாட்களுக்கு முன்)',
+        bodyTa: clientName
+          ? `${clientName} என்பவரின் ${title} முன்பதிவு இன்னும் 4 நாட்களில் (${dateKey}) ${timeSlot} மணிக்கு நடைபெற உள்ளது.`
+          : `முன்பதிவு #${bNum} (${title}) இன்னும் 4 நாட்களில் (${dateKey}) ${timeSlot} மணிக்கு நடைபெற உள்ளது.`,
+        priority: 'high'
+      };
+
+    case 'BOOKING_3D_REMINDER':
+      return {
+        titleEn: 'Booking Reminder (3 Days Before)',
+        bodyEn: clientName
+          ? `${clientName}'s ${title} booking is scheduled for ${dateKey} at ${timeSlot}. (3 days remaining)`
+          : `Booking #${bNum} (${title}) is scheduled for ${dateKey} at ${timeSlot}. (3 days remaining)`,
+        titleTa: 'முன்பதிவு நினைவூட்டல் (3 நாட்களுக்கு முன்)',
+        bodyTa: clientName
+          ? `${clientName} என்பவரின் ${title} முன்பதிவு இன்னும் 3 நாட்களில் (${dateKey}) ${timeSlot} மணிக்கு நடைபெற உள்ளது.`
+          : `முன்பதிவு #${bNum} (${title}) இன்னும் 3 நாட்களில் (${dateKey}) ${timeSlot} மணிக்கு நடைபெற உள்ளது.`,
+        priority: 'high'
+      };
+
+    case 'BOOKING_2D_REMINDER':
+      return {
+        titleEn: 'Booking Reminder (2 Days Before)',
+        bodyEn: clientName
+          ? `${clientName}'s ${title} booking is scheduled for ${dateKey} at ${timeSlot}. (2 days remaining)`
+          : `Booking #${bNum} (${title}) is scheduled for ${dateKey} at ${timeSlot}. (2 days remaining)`,
+        titleTa: 'முன்பதிவு நினைவூட்டல் (2 நாட்களுக்கு முன்)',
+        bodyTa: clientName
+          ? `${clientName} என்பவரின் ${title} முன்பதிவு இன்னும் 2 நாட்களில் (${dateKey}) ${timeSlot} மணிக்கு நடைபெற உள்ளது.`
+          : `முன்பதிவு #${bNum} (${title}) இன்னும் 2 நாட்களில் (${dateKey}) ${timeSlot} மணிக்கு நடைபெற உள்ளது.`,
+        priority: 'high'
+      };
+
+    case 'BOOKING_1D_REMINDER':
+      return {
+        titleEn: 'Booking Reminder (Tomorrow)',
         bodyEn: clientName
           ? `${clientName}'s ${title} booking is scheduled for tomorrow (${dateKey}) at ${timeSlot}.`
           : `Booking #${bNum} (${title}) is scheduled for tomorrow (${dateKey}) at ${timeSlot}.`,
-        titleTa: 'முன்பதிவு நினைவூட்டல் (24 மணி நேரம்)',
+        titleTa: 'முன்பதிவு நினைவூட்டல் (நாளை)',
         bodyTa: clientName
           ? `${clientName} என்பவரின் ${title} முன்பதிவு நாளை (${dateKey}) ${timeSlot} மணிக்கு தொடங்க உள்ளது.`
           : `முன்பதிவு #${bNum} (${title}) நாளை (${dateKey}) ${timeSlot} மணிக்கு தொடங்க உள்ளது.`,

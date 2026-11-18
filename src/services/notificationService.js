@@ -125,7 +125,11 @@ const resolveRecipientsForEvent = async (eventType, context = {}) => {
       break;
     }
 
-    case 'BOOKING_24H_REMINDER':
+    case 'BOOKING_5D_REMINDER':
+    case 'BOOKING_4D_REMINDER':
+    case 'BOOKING_3D_REMINDER':
+    case 'BOOKING_2D_REMINDER':
+    case 'BOOKING_1D_REMINDER':
     case 'BOOKING_1H_REMINDER':
     case 'BOOKING_10M_REMINDER':
     case 'BOOKING_5M_REMINDER': {

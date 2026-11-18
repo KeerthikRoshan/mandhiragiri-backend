@@ -207,6 +207,7 @@ const processSinglePushJob = async (job, { workerLeaseToken, fcmClient = messagi
   let fcmAcceptedCount = 0;
   let lastErrorMessage = null;
   const isUrgent = job.event_type === 'BOOKING_10M_REMINDER' || job.event_type === 'BOOKING_5M_REMINDER' || job.event_type === 'BOOKING_1H_REMINDER' || job.event_type === 'BOOKING_COMPLETED';
+  const isAlarm = job.event_type === 'BOOKING_10M_REMINDER' || job.event_type === 'BOOKING_5M_REMINDER';
   const channelId = isUrgent ? 'mandhiragiri_reminder_channel' : 'mandhiragiri_default_channel';
 
   for (const delivery of pendingDeliveries) {
@@ -232,6 +233,7 @@ const processSinglePushJob = async (job, { workerLeaseToken, fcmClient = messagi
         titleTa: String(job.title_ta || ''),
         bodyTa: String(job.body_ta || ''),
         reminderType: String(job.event_type || ''),
+        isAlarm: isAlarm ? 'true' : 'false',
         correlationId: String(correlationId || '')
       },
       android: {
