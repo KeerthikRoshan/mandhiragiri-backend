@@ -131,4 +131,69 @@ describe('Backend bookingValidator Unit Tests', () => {
     assert.equal(res.status, 400);
     assert.ok(res.responseData.errors.clientAdvanceAmount, 'Should have error on clientAdvanceAmount');
   });
+
+  test('rejects booking creation for past dates', async () => {
+    const body = {
+      dateKey: '2020-01-01',
+      startTime: '10:00 AM',
+      durationMinutes: 60,
+      title: 'Ganapathi Homam',
+      clientName: 'Devotee Name',
+      phone: '9840123456',
+      priestId: '1',
+    };
+
+    const res = await runValidator(validateBooking, body);
+    assert.equal(res.nextCalled, false);
+    assert.equal(res.status, 400);
+    assert.equal(res.responseData.errors.dateKey, 'Cannot create a booking for a past date. Please select a future date.');
+  });
+
+  test('rejects booking creation for past times on the current date', async () => {
+    const now = new Date();
+    const todayDateStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+
+    const body = {
+      dateKey: todayDateStr,
+      startTime: '04:00 AM', // 4:00 AM is past since current time is midday
+      durationMinutes: 60,
+      title: 'Ganapathi Homam',
+      clientName: 'Devotee Name',
+      phone: '9840123456',
+      priestId: '1',
+    };
+
+    const res = await runValidator(validateBooking, body);
+    assert.equal(res.nextCalled, false);
+    assert.equal(res.status, 400);
+    assert.equal(res.responseData.errors.startTime, 'Cannot create a booking for a past time. Please select a future time.');
+  });
+
+  test('accepts booking creation for future times on current date or future date', async () => {
+    const now = new Date();
+    const todayDateStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+
+    const body = {
+      dateKey: todayDateStr,
+      startTime: '11:45 PM', // 11:45 PM is late at night in future
+      durationMinutes: 60,
+      title: 'Ganapathi Homam',
+      clientName: 'Devotee Name',
+      phone: '9840123456',
+      priestId: '1',
+    };
+
+    const res = await runValidator(validateBooking, body);
+    assert.equal(res.nextCalled, true, 'Future time on today must pass validation');
+  });
 });

@@ -763,7 +763,7 @@ const completeEvent = async ({ eventId, staffId, notes }, conn = null) => {
     const staffCode = staffMember ? staffMember.staff_id : String(staffId);
 
     const [existing] = await connection.execute(`
-      SELECT id, booking_number, title, date_key, client_name, client_phone, priest_id, priest_name, status
+      SELECT id, booking_number, title, date_key, start_time, time_slot, client_name, client_phone, priest_id, priest_name, status
       FROM bookings
       WHERE id = ? 
         AND (priest_id = ? OR priest_id = ? OR id IN (SELECT booking_id FROM booking_priests WHERE staff_id = ?))
@@ -803,16 +803,24 @@ const completeEvent = async ({ eventId, staffId, notes }, conn = null) => {
       entityId: eventId,
       eventKey,
       payload: {
+        notification_type: 'BOOKING_COMPLETED',
         bookingId: eventId,
+        booking_id: eventId,
         bookingNumber: booking.booking_number,
         title: booking.title,
         clientName: booking.client_name || null,
         staffId,
+        staff_id: staffId,
+        staffName: staffMember ? (staffMember.name_english || staffMember.name_tamil) : (booking.priest_name || 'Staff'),
         staffNameEn: staffMember ? staffMember.name_english : (booking.priest_name || 'Staff'),
         staffNameTa: staffMember ? staffMember.name_tamil : (booking.priest_name || 'பணியாளர்'),
         priestId: booking.priest_id,
+        priest_id: booking.priest_id,
         priestName: booking.priest_name || (staffMember ? staffMember.name_english : 'Staff'),
         dateKey: booking.date_key,
+        startTime: booking.start_time || null,
+        timeSlot: booking.time_slot || (booking.start_time ? String(booking.start_time).slice(0, 5) : null),
+        completion_timestamp: new Date().toISOString(),
         notes: notes || null
       }
     });

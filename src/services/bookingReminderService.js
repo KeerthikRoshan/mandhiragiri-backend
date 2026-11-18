@@ -55,7 +55,7 @@ const toSqlDateTime = (date) => {
 };
 
 /**
- * Calculate 24h, 1h, and 5m reminder scheduled timestamps and eligibility based on current time
+ * Calculate 24h, 1h, 10m, and 5m reminder scheduled timestamps and eligibility based on current time
  *
  * @param {Object} params
  * @param {string|Date} params.dateKey
@@ -65,9 +65,11 @@ const toSqlDateTime = (date) => {
  *   eventStart: Date,
  *   scheduledAt24h: Date,
  *   scheduledAt1h: Date,
+ *   scheduledAt10m: Date,
  *   scheduledAt5m: Date,
  *   shouldSchedule24h: boolean,
  *   shouldSchedule1h: boolean,
+ *   shouldSchedule10m: boolean,
  *   shouldSchedule5m: boolean
  * }}
  */
@@ -75,21 +77,24 @@ const calculateReminderSchedule = ({ dateKey, startTime, now = new Date() }) => 
   const eventStart = parseBookingStartDateTime(dateKey, startTime);
   const scheduledAt24h = new Date(eventStart.getTime() - 24 * 60 * 60 * 1000);
   const scheduledAt1h = new Date(eventStart.getTime() - 1 * 60 * 60 * 1000);
+  const scheduledAt10m = new Date(eventStart.getTime() - 10 * 60 * 1000);
   const scheduledAt5m = new Date(eventStart.getTime() - 5 * 60 * 1000);
 
   return {
     eventStart,
     scheduledAt24h,
     scheduledAt1h,
+    scheduledAt10m,
     scheduledAt5m,
     shouldSchedule24h: scheduledAt24h.getTime() > now.getTime(),
     shouldSchedule1h: scheduledAt1h.getTime() > now.getTime(),
+    shouldSchedule10m: scheduledAt10m.getTime() > now.getTime(),
     shouldSchedule5m: scheduledAt5m.getTime() > now.getTime()
   };
 };
 
 /**
- * Schedule 24H, 1H, and 5M reminder jobs for a booking in notification_jobs
+ * Schedule 24H, 1H, and 10M (or 5M) reminder jobs for a booking in notification_jobs
  * Idempotent: keyed by bookingId, scheduleVersion, and reminder type.
  *
  * @param {import('mysql2/promise').Connection|import('mysql2/promise').Pool} client
@@ -99,6 +104,8 @@ const calculateReminderSchedule = ({ dateKey, startTime, now = new Date() }) => 
  * @param {string} params.startTime
  * @param {number} [params.scheduleVersion=1]
  * @param {number} [params.placeholderUserId=1] - Valid user ID satisfying recipient_user_id FK
+ * @param {Object|string} [params.reminderSettings] - { hours24, hours1, minutes10 }
+ * @param {Object|string} [params.reminders] - Alternate alias for reminderSettings
  * @param {Date} [params.now=new Date()]
  * @returns {Promise<Array<Object>>} Scheduled jobs summary
  */
@@ -108,13 +115,30 @@ const scheduleBookingReminders = async (client, {
   startTime,
   scheduleVersion = 1,
   placeholderUserId = 1,
+  reminderSettings = null,
+  reminders = null,
   now = new Date()
 }) => {
   const schedule = calculateReminderSchedule({ dateKey, startTime, now });
   const scheduledJobs = [];
 
+  // Parse reminderSettings if provided (can be object or JSON string)
+  let settings = reminderSettings || reminders;
+  if (typeof settings === 'string') {
+    try {
+      settings = JSON.parse(settings);
+    } catch (_) {
+      settings = null;
+    }
+  }
+  // Default: 24h, 1h, 10m enabled by default
+  const hours24Enabled = settings ? settings.hours24 !== false : true;
+  const hours1Enabled = settings ? settings.hours1 !== false : true;
+  const minutes10Enabled = settings ? (settings.minutes10 !== false && settings.mins10 !== false) : true;
+  const minutes5Enabled = settings ? Boolean(settings.minutes5 || settings.mins5) : false;
+
   // 1. Schedule 24H Reminder if event start is more than 24 hours in the future
-  if (schedule.shouldSchedule24h) {
+  if (hours24Enabled && schedule.shouldSchedule24h) {
     const key24h = `booking_${bookingId}_version_${scheduleVersion}_24H`;
     const sql24h = toSqlDateTime(schedule.scheduledAt24h);
 
@@ -135,7 +159,7 @@ const scheduleBookingReminders = async (client, {
   }
 
   // 2. Schedule 1H Reminder if event start is more than 1 hour in the future
-  if (schedule.shouldSchedule1h) {
+  if (hours1Enabled && schedule.shouldSchedule1h) {
     const key1h = `booking_${bookingId}_version_${scheduleVersion}_1H`;
     const sql1h = toSqlDateTime(schedule.scheduledAt1h);
 
@@ -155,8 +179,29 @@ const scheduleBookingReminders = async (client, {
     scheduledJobs.push({ jobType: 'BOOKING_1H_REMINDER', scheduledAt: sql1h, idempotencyKey: key1h });
   }
 
-  // 3. Schedule 5M Reminder if event start is more than 5 minutes in the future
-  if (schedule.shouldSchedule5m) {
+  // 3. Schedule 10M Reminder if event start is more than 10 minutes in the future
+  if (minutes10Enabled && schedule.shouldSchedule10m) {
+    const key10m = `booking_${bookingId}_version_${scheduleVersion}_10M`;
+    const sql10m = toSqlDateTime(schedule.scheduledAt10m);
+
+    await client.execute(
+      `INSERT INTO notification_jobs (
+        job_type, notification_id, recipient_user_id, entity_type, entity_id,
+        schedule_version, scheduled_at, status, attempts, idempotency_key, created_at
+      ) VALUES (
+        'BOOKING_10M_REMINDER', NULL, ?, 'booking', ?,
+        ?, ?, 'PENDING', 0, ?, NOW()
+      ) ON DUPLICATE KEY UPDATE
+        scheduled_at = IF(status = 'PENDING', VALUES(scheduled_at), scheduled_at),
+        status = status;`,
+      [placeholderUserId, String(bookingId), scheduleVersion, sql10m, key10m]
+    );
+
+    scheduledJobs.push({ jobType: 'BOOKING_10M_REMINDER', scheduledAt: sql10m, idempotencyKey: key10m });
+  }
+
+  // 4. Backward-compatible 5M Reminder if explicitly configured
+  if (minutes5Enabled && schedule.shouldSchedule5m) {
     const key5m = `booking_${bookingId}_version_${scheduleVersion}_5M`;
     const sql5m = toSqlDateTime(schedule.scheduledAt5m);
 
@@ -196,7 +241,7 @@ const cancelBookingReminders = async (client, { bookingId, reason = 'Booking can
          updated_at = NOW()
      WHERE entity_type = 'booking'
        AND entity_id = ?
-       AND job_type IN ('BOOKING_24H_REMINDER', 'BOOKING_1H_REMINDER', 'BOOKING_5M_REMINDER')
+       AND job_type IN ('BOOKING_24H_REMINDER', 'BOOKING_1H_REMINDER', 'BOOKING_10M_REMINDER', 'BOOKING_5M_REMINDER')
        AND status = 'PENDING';`,
     [reason, String(bookingId)]
   );
@@ -219,7 +264,7 @@ const claimReminderJobsBatch = async ({ workerLeaseToken, batchSize = 10 }) => {
 
     const [candidates] = await connection.execute(
       `SELECT id FROM notification_jobs
-       WHERE job_type IN ('BOOKING_24H_REMINDER', 'BOOKING_1H_REMINDER', 'BOOKING_5M_REMINDER')
+       WHERE job_type IN ('BOOKING_24H_REMINDER', 'BOOKING_1H_REMINDER', 'BOOKING_10M_REMINDER', 'BOOKING_5M_REMINDER')
          AND (
            (status = 'PENDING' AND scheduled_at <= NOW())
            OR (status = 'PROCESSING' AND lease_expires_at < NOW())
@@ -375,7 +420,7 @@ const processSingleReminderJob = async (job, { workerLeaseToken }) => {
     // 4. Construct canonical outbox event key & payload
     // Exactly ONE canonical reminder event per booking, schedule version, and reminder type
     const outboxEventKey = `outbox_${job.job_type.toLowerCase()}_b${liveBooking.id}_v${liveBooking.schedule_version}`;
-    const reminderPriority = job.job_type === 'BOOKING_5M_REMINDER'
+    const reminderPriority = (job.job_type === 'BOOKING_10M_REMINDER' || job.job_type === 'BOOKING_5M_REMINDER')
       ? 'urgent'
       : (job.job_type === 'BOOKING_1H_REMINDER' ? 'urgent' : 'high');
 
@@ -467,24 +512,37 @@ const handoffReminderOutboxEvent = async (outboxEvent, { workerLeaseToken }) => 
     : (outboxEvent.payload || {});
 
   const is24h = outboxEvent.event_type === 'BOOKING_24H_REMINDER';
+  const is1h = outboxEvent.event_type === 'BOOKING_1H_REMINDER';
+  const is10m = outboxEvent.event_type === 'BOOKING_10M_REMINDER';
   const is5m = outboxEvent.event_type === 'BOOKING_5M_REMINDER';
-  const titleEn = is5m
-    ? 'Booking Reminder (5 Minutes)'
-    : (is24h ? 'Booking Reminder (24 Hours)' : 'Booking Reminder (1 Hour)');
-  const bodyEn = is5m
-    ? `Booking #${payload.bookingNumber || payload.bookingId} (${payload.title || 'Event'}) begins in 5 minutes at ${payload.timeSlot || payload.startTime}. Please be prepared.`
-    : (is24h
-      ? `Booking #${payload.bookingNumber || payload.bookingId} (${payload.title || 'Event'}) is scheduled for ${payload.dateKey} at ${payload.timeSlot || payload.startTime}.`
-      : `Booking #${payload.bookingNumber || payload.bookingId} (${payload.title || 'Event'}) begins in 1 hour at ${payload.timeSlot || payload.startTime}.`);
 
-  const titleTa = is5m
-    ? 'முன்பதிவு நினைவூட்டல் (5 நிமிடங்கள்)'
-    : (is24h ? 'முன்பதிவு நினைவூட்டல் (24 மணி நேரம்)' : 'முன்பதிவு நினைவூட்டல் (1 மணி நேரம்)');
-  const bodyTa = is5m
-    ? `முன்பதிவு #${payload.bookingNumber || payload.bookingId} (${payload.title || 'நிகழ்வு'}) இன்னும் 5 நிமிடங்களில் ${payload.timeSlot || payload.startTime} மணிக்கு தொடங்க உள்ளது. தயாராக இருக்கவும்.`
-    : (is24h
-      ? `முன்பதிவு #${payload.bookingNumber || payload.bookingId} (${payload.title || 'நிகழ்வு'}) ${payload.dateKey} அன்று ${payload.timeSlot || payload.startTime} மணிக்கு தொடங்க உள்ளது.`
-      : `முன்பதிவு #${payload.bookingNumber || payload.bookingId} (${payload.title || 'நிகழ்வு'}) இன்னும் 1 மணி நேரத்தில் ${payload.timeSlot || payload.startTime} மணிக்கு தொடங்க உள்ளது.`);
+  let titleEn = 'Booking Reminder';
+  let bodyEn = '';
+  let titleTa = 'முன்பதிவு நினைவூட்டல்';
+  let bodyTa = '';
+
+  if (is10m) {
+    titleEn = 'Booking Reminder (10 Minutes)';
+    bodyEn = `Booking #${payload.bookingNumber || payload.bookingId} (${payload.title || 'Event'}) begins in 10 minutes at ${payload.timeSlot || payload.startTime}. Please be prepared.`;
+    titleTa = 'முன்பதிவு நினைவூட்டல் (10 நிமிடங்கள்)';
+    bodyTa = `முன்பதிவு #${payload.bookingNumber || payload.bookingId} (${payload.title || 'நிகழ்வு'}) இன்னும் 10 நிமிடங்களில் ${payload.timeSlot || payload.startTime} மணிக்கு தொடங்க உள்ளது. தயாராக இருக்கவும்.`;
+  } else if (is5m) {
+    titleEn = 'Booking Reminder (5 Minutes)';
+    bodyEn = `Booking #${payload.bookingNumber || payload.bookingId} (${payload.title || 'Event'}) begins in 5 minutes at ${payload.timeSlot || payload.startTime}. Please be prepared.`;
+    titleTa = 'முன்பதிவு நினைவூட்டல் (5 நிமிடங்கள்)';
+    bodyTa = `முன்பதிவு #${payload.bookingNumber || payload.bookingId} (${payload.title || 'நிகழ்வு'}) இன்னும் 5 நிமிடங்களில் ${payload.timeSlot || payload.startTime} மணிக்கு தொடங்க உள்ளது. தயாராக இருக்கவும்.`;
+  } else if (is1h) {
+    titleEn = 'Booking Reminder (1 Hour)';
+    bodyEn = `Booking #${payload.bookingNumber || payload.bookingId} (${payload.title || 'Event'}) begins in 1 hour at ${payload.timeSlot || payload.startTime}.`;
+    titleTa = 'முன்பதிவு நினைவூட்டல் (1 மணி நேரம்)';
+    bodyTa = `முன்பதிவு #${payload.bookingNumber || payload.bookingId} (${payload.title || 'நிகழ்வு'}) இன்னும் 1 மணி நேரத்தில் ${payload.timeSlot || payload.startTime} மணிக்கு தொடங்க உள்ளது.`;
+  } else {
+    // 24h
+    titleEn = 'Booking Reminder (24 Hours)';
+    bodyEn = `Booking #${payload.bookingNumber || payload.bookingId} (${payload.title || 'Event'}) is scheduled for ${payload.dateKey} at ${payload.timeSlot || payload.startTime}.`;
+    titleTa = 'முன்பதிவு நினைவூட்டல் (24 மணி நேரம்)';
+    bodyTa = `முன்பதிவு #${payload.bookingNumber || payload.bookingId} (${payload.title || 'நிகழ்வு'}) ${payload.dateKey} அன்று ${payload.timeSlot || payload.startTime} மணிக்கு தொடங்க உள்ளது.`;
+  }
 
   const recipientUserIds = Array.isArray(payload.recipientUserIds) && payload.recipientUserIds.length > 0
     ? payload.recipientUserIds
@@ -622,7 +680,7 @@ const sweepAbandonedReminderJobs = async () => {
          lease_token = NULL,
          lease_expires_at = NULL,
          last_error = 'Reminder worker lease expired on final attempt 3'
-     WHERE job_type IN ('BOOKING_24H_REMINDER', 'BOOKING_1H_REMINDER')
+     WHERE job_type IN ('BOOKING_24H_REMINDER', 'BOOKING_1H_REMINDER', 'BOOKING_10M_REMINDER', 'BOOKING_5M_REMINDER')
        AND status = 'PROCESSING'
        AND lease_expires_at < NOW()
        AND attempts >= 3;`

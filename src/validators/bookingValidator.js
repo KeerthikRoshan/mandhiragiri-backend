@@ -1,5 +1,36 @@
 const { body, param, query, validationResult } = require('express-validator');
 const { sendError } = require('../utils/response');
+const { parseTimeToMinutes } = require('../utils/timeUtils');
+
+/**
+ * Returns current date and time in Asia/Kolkata timezone
+ */
+const getKolkataNow = () => {
+  const now = new Date();
+  const dateStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now); // "YYYY-MM-DD"
+
+  const timeStr = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(now); // "HH:MM"
+
+  const [hours, minutes] = timeStr.split(':').map(Number);
+  const currentMinutes = hours * 60 + minutes;
+
+  return {
+    dateStr,
+    timeStr,
+    currentMinutes,
+    now,
+  };
+};
 
 const validate = (rules) => async (req, res, next) => {
   for (const rule of rules) {
@@ -66,6 +97,15 @@ const normalizeBookingBody = (req) => {
     req.body.priestId = String(rawPriests);
     req.body.priestIds = [String(rawPriests)];
   }
+
+  // Normalize reminder settings
+  if (b.reminders !== undefined) {
+    req.body.reminders = b.reminders;
+    req.body.reminderSettings = b.reminders;
+  } else if (b.reminderSettings !== undefined) {
+    req.body.reminders = b.reminderSettings;
+    req.body.reminderSettings = b.reminderSettings;
+  }
 };
 
 const bookingRules = [
@@ -75,10 +115,30 @@ const bookingRules = [
   }),
   body('dateKey')
     .matches(/^\d{4}-\d{2}-\d{2}$/)
-    .withMessage('dateKey or booking_date must be a valid date in YYYY-MM-DD format.'),
+    .withMessage('dateKey or booking_date must be a valid date in YYYY-MM-DD format.')
+    .custom((dateKey) => {
+      const kolkataNow = getKolkataNow();
+      if (dateKey < kolkataNow.dateStr) {
+        throw new Error('Cannot create a booking for a past date. Please select a future date.');
+      }
+      return true;
+    }),
   body('startTime').trim()
     .matches(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9](\s*(AM|PM|am|pm))?$/)
-    .withMessage('Start time must be a valid time format (e.g. 05:30 PM or 17:30).'),
+    .withMessage('Start time must be a valid time format (e.g. 05:30 PM or 17:30).')
+    .custom((startTime, { req }) => {
+      const dateKey = req.body.dateKey;
+      if (!dateKey) return true;
+
+      const kolkataNow = getKolkataNow();
+      if (dateKey === kolkataNow.dateStr) {
+        const startMins = parseTimeToMinutes(startTime);
+        if (startMins !== null && startMins <= kolkataNow.currentMinutes) {
+          throw new Error('Cannot create a booking for a past time. Please select a future time.');
+        }
+      }
+      return true;
+    }),
   body('durationMinutes')
     .isInt({ min: 15, max: 1440 })
     .withMessage('Duration must be between 15 and 1440 minutes.'),

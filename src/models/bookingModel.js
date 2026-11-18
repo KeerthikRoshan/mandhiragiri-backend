@@ -191,12 +191,13 @@ const createBooking = async (booking, conn = null) => {
       `, [bookingId, staffIdVal, priestPaid, booking.createdBy || null]);
     }
 
-    // 5. Schedule 24H and 1H Booking Reminders (schedule_version = 1)
+    // 5. Schedule 24H, 1H, and 10M Booking Reminders (schedule_version = 1)
     await bookingReminderService.scheduleBookingReminders(connection, {
       bookingId,
       dateKey: booking.dateKey,
       startTime: booking.startTime24,
-      scheduleVersion: 1
+      scheduleVersion: 1,
+      reminderSettings: booking.reminderSettings || booking.reminders
     });
 
     // 6. Insert Outbox Event: BOOKING_CREATED
@@ -649,12 +650,14 @@ const updateBooking = async (id, updateData, conn = null) => {
       }
     }
 
+    const remindersChanged = Boolean(updateData.reminderSettings !== undefined || updateData.reminders !== undefined);
+
     // Reminders & Outbox Events:
-    if (timingChanged) {
+    if (timingChanged || remindersChanged) {
       // 1. Invalidate previous pending reminders
       await bookingReminderService.cancelBookingReminders(connection, {
         bookingId: id,
-        reason: 'Booking rescheduled'
+        reason: timingChanged ? 'Booking rescheduled' : 'Booking reminders updated'
       });
 
       // 2. Schedule reminders with incremented schedule_version
@@ -662,29 +665,32 @@ const updateBooking = async (id, updateData, conn = null) => {
         bookingId: id,
         dateKey: newDateKeyStr,
         startTime: newStartTime24,
-        scheduleVersion: newScheduleVersion
+        scheduleVersion: newScheduleVersion,
+        reminderSettings: updateData.reminderSettings || updateData.reminders
       });
 
-      // 3. Insert BOOKING_RESCHEDULED outbox event
-      const reschedEventKey = generateEventIdempotencyKey('BOOKING_RESCHEDULED', 'booking', id, `v${newScheduleVersion}`);
-      await outboxModel.insertEventTx(connection, {
-        eventType: NOTIFICATION_EVENTS.BOOKING_RESCHEDULED,
-        entityType: 'booking',
-        entityId: id,
-        eventKey: reschedEventKey,
-        payload: {
-          bookingId: id,
-          bookingNumber: current.booking_number,
-          title: updateData.title || current.title,
-          oldDateKey: currentDateKeyStr,
-          newDateKey: newDateKeyStr,
-          oldStartTime: current.start_time,
-          newStartTime: newStartTime24,
-          timeSlot: updateData.timeSlot || current.time_slot,
-          priestId: newPriestId || current.priest_id,
-          scheduleVersion: newScheduleVersion
-        }
-      });
+      // 3. Insert BOOKING_RESCHEDULED outbox event only when timing actually changed
+      if (timingChanged) {
+        const reschedEventKey = generateEventIdempotencyKey('BOOKING_RESCHEDULED', 'booking', id, `v${newScheduleVersion}`);
+        await outboxModel.insertEventTx(connection, {
+          eventType: NOTIFICATION_EVENTS.BOOKING_RESCHEDULED,
+          entityType: 'booking',
+          entityId: id,
+          eventKey: reschedEventKey,
+          payload: {
+            bookingId: id,
+            bookingNumber: current.booking_number,
+            title: updateData.title || current.title,
+            oldDateKey: currentDateKeyStr,
+            newDateKey: newDateKeyStr,
+            oldStartTime: current.start_time,
+            newStartTime: newStartTime24,
+            timeSlot: updateData.timeSlot || current.time_slot,
+            priestId: newPriestId || current.priest_id,
+            scheduleVersion: newScheduleVersion
+          }
+        });
+      }
     }
 
     // If priest was assigned/changed, emit BOOKING_ASSIGNED outbox event

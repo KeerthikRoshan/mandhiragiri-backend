@@ -127,6 +127,7 @@ const resolveRecipientsForEvent = async (eventType, context = {}) => {
 
     case 'BOOKING_24H_REMINDER':
     case 'BOOKING_1H_REMINDER':
+    case 'BOOKING_10M_REMINDER':
     case 'BOOKING_5M_REMINDER': {
       // Notify Administrators
       const adminIds = await notificationModel.resolveActiveAdminUserIds();

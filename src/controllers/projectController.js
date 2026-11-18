@@ -122,6 +122,10 @@ const updateAttendance = asyncHandler(async (req, res) => {
     }
   );
 
+  if (!result.isReplay) {
+    triggerImmediateOutboxProcessing();
+  }
+
   if (result.isReplay) {
     res.setHeader('X-Cache-Lookup', 'HIT - Idempotent Replay');
   }
@@ -277,6 +281,10 @@ const completeEvent = asyncHandler(async (req, res) => {
     }
   );
 
+  if (!result.isReplay) {
+    triggerImmediateOutboxProcessing();
+  }
+
   if (result.isReplay) {
     res.setHeader('X-Cache-Lookup', 'HIT - Idempotent Replay');
   }
@@ -340,6 +348,10 @@ const recordBookingPayment = asyncHandler(async (req, res) => {
       };
     }
   );
+
+  if (!result.isReplay) {
+    triggerImmediateOutboxProcessing();
+  }
 
   if (result.isReplay) {
     res.setHeader('X-Cache-Lookup', 'HIT - Idempotent Replay');

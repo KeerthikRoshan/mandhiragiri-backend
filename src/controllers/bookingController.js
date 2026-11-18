@@ -73,7 +73,7 @@ const listBookings = asyncHandler(async (req, res) => {
     query.priestId = staff.staff_id;
   }
 
-  const result = await bookingService.listBookings(query);
+  const result = await bookingService.listBookings(query, req.user?.role);
   return sendSuccess(res, 'Bookings retrieved successfully.', {
     count: result.length,
     bookings: result
@@ -81,7 +81,7 @@ const listBookings = asyncHandler(async (req, res) => {
 });
 
 const getBookingDetails = asyncHandler(async (req, res) => {
-  const result = await bookingService.getBookingDetails(req.params.bookingId);
+  let result = await bookingService.getBookingDetails(req.params.bookingId, req.user?.role);
 
   // If caller is Staff, verify that the booking is assigned to them
   if (req.user && isStaffRole(req.user.role)) {
@@ -101,12 +101,18 @@ const getBookingDetails = asyncHandler(async (req, res) => {
     if (!isAssigned) {
       throw ApiError.forbidden('Access denied. You can only view bookings assigned to you.');
     }
+
+    // Authoritative financial data stripping for staff
+    result = bookingService.sanitizeBookingForRole(result, req.user.role);
   }
 
   return sendSuccess(res, 'Booking details retrieved successfully.', result, 200);
 });
 
 const getBookingBalance = asyncHandler(async (req, res) => {
+  if (req.user && isStaffRole(req.user.role)) {
+    throw ApiError.forbidden('Access denied. Staff members cannot view financial balances.');
+  }
   const result = await bookingService.getBookingBalance(req.params.bookingId);
   return sendSuccess(res, 'Booking balance retrieved successfully.', result, 200);
 });
@@ -225,7 +231,7 @@ const getPriestBookings = asyncHandler(async (req, res) => {
   const result = await bookingService.listBookings({
     priestId: requestedPriestId,
     ...query
-  });
+  }, req.user?.role);
   return sendSuccess(res, 'Priest bookings retrieved successfully.', {
     priestId: requestedPriestId,
     count: result.length,

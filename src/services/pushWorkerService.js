@@ -206,7 +206,7 @@ const processSinglePushJob = async (job, { workerLeaseToken, fcmClient = messagi
   // 4. Dispatch FCM to each pending device
   let fcmAcceptedCount = 0;
   let lastErrorMessage = null;
-  const isUrgent = job.event_type === 'BOOKING_5M_REMINDER' || job.event_type === 'BOOKING_1H_REMINDER' || job.event_type === 'BOOKING_COMPLETED';
+  const isUrgent = job.event_type === 'BOOKING_10M_REMINDER' || job.event_type === 'BOOKING_5M_REMINDER' || job.event_type === 'BOOKING_1H_REMINDER' || job.event_type === 'BOOKING_COMPLETED';
   const channelId = isUrgent ? 'mandhiragiri_reminder_channel' : 'mandhiragiri_default_channel';
 
   for (const delivery of pendingDeliveries) {

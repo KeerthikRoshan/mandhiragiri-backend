@@ -88,14 +88,15 @@ const generateBilingualContent = (eventType, payload = {}) => {
       };
 
     case NOTIFICATION_EVENTS.BOOKING_COMPLETED: {
-      const bTitle = title || 'Pooja';
-      const bodyEn = clientName
-        ? `${clientName}'s ${bTitle} booking has been completed by ${priestName}.`
-        : `Booking #${bNum} (${bTitle}) has been completed by ${priestName}.`;
+      const performerEn = staffName || priestName || 'Staff';
+      const performerTa = staffNameTa || priestNameTa || 'பணியாளர்';
+      const devotee = clientName || 'devotee';
+      const devoteeTa = clientName || 'பக்தர்';
+      const timeStr = timeSlot ? ` at ${timeSlot}` : '';
+      const timeStrTa = timeSlot ? ` ${timeSlot} மணிக்கு` : '';
 
-      const bodyTa = clientName
-        ? `${clientName} என்பவரின் ${bTitle} பதிவு ${priestNameTa} அவர்களால் நிறைவு செய்யப்பட்டது.`
-        : `முன்பதிவு #${bNum} (${bTitle}) ${priestNameTa} அவர்களால் நிறைவு செய்யப்பட்டது.`;
+      const bodyEn = `${performerEn} has completed the pooja booking for ${devotee} on ${dateKey}${timeStr}.`;
+      const bodyTa = `${performerTa} அவர்கள் ${devoteeTa} என்பவருக்கான பூஜை முன்பதிவை ${dateKey} அன்று${timeStrTa} நிறைவு செய்தார்.`;
 
       return {
         titleEn: 'Booking Completed',
@@ -235,6 +236,19 @@ const generateBilingualContent = (eventType, payload = {}) => {
         bodyTa: clientName
           ? `${clientName} என்பவரின் ${title} முன்பதிவு இன்னும் 1 மணி நேரத்தில் (${timeSlot}) தொடங்க உள்ளது.`
           : `முன்பதிவு #${bNum} (${title}) இன்னும் 1 மணி நேரத்தில் ${timeSlot} மணிக்கு தொடங்க உள்ளது.`,
+        priority: 'urgent'
+      };
+
+    case 'BOOKING_10M_REMINDER':
+      return {
+        titleEn: 'Booking Reminder (10 Minutes)',
+        bodyEn: clientName
+          ? `${clientName}'s ${title} booking begins in 10 minutes at ${timeSlot}. Please be prepared.`
+          : `Booking #${bNum} (${title}) begins in 10 minutes at ${timeSlot}. Please be prepared.`,
+        titleTa: 'முன்பதிவு நினைவூட்டல் (10 நிமிடங்கள்)',
+        bodyTa: clientName
+          ? `${clientName} என்பவரின் ${title} முன்பதிவு இன்னும் 10 நிமிடங்களில் (${timeSlot}) தொடங்க உள்ளது. தயாராக இருக்கவும்.`
+          : `முன்பதிவு #${bNum} (${title}) இன்னும் 10 நிமிடங்களில் ${timeSlot} மணிக்கு தொடங்க உள்ளது. தயாராக இருக்கவும்.`,
         priority: 'urgent'
       };
 

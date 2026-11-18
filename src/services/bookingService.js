@@ -7,6 +7,59 @@ const { calculateBookingTimings, parseTimeToMinutes, minutesTo12 } = require('..
 const asAmount = (value) => Number(Number(value || 0).toFixed(2));
 const subtractAmounts = (total, paid) => Number((asAmount(total) - asAmount(paid)).toFixed(2));
 
+const isStaffRole = (role) => ['STAFF', 'PRIEST', 'ASSISTANT'].includes(String(role || '').toUpperCase());
+
+/**
+ * Remove sensitive financial and transaction fields for staff/priest callers.
+ */
+const sanitizeBookingForRole = (booking, role) => {
+  if (!booking) return booking;
+  if (!isStaffRole(role)) {
+    return booking;
+  }
+  const {
+    financials,
+    transactions,
+    totalEventCharge,
+    clientAdvanceAmount,
+    clientTotalReceived,
+    clientBalanceAmount,
+    clientPaymentStatus,
+    priestTotalPay,
+    priestAdvancePaid,
+    priestBalanceAmount,
+    priestPaymentStatus,
+    ...safeBooking
+  } = booking;
+
+  return safeBooking;
+};
+
+/**
+ * Returns current date and time in Asia/Kolkata timezone
+ */
+const getKolkataNow = () => {
+  const now = new Date();
+  const dateStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+
+  const timeStr = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(now);
+
+  const [hours, minutes] = timeStr.split(':').map(Number);
+  const currentMinutes = hours * 60 + minutes;
+
+  return { dateStr, timeStr, currentMinutes, now };
+};
+
 /**
  * Format a raw database booking row into a consistent API response.
  */
@@ -22,6 +75,13 @@ const formatBooking = (b) => {
 
   const startTime12 = b.start_time ? minutesTo12(parseTimeToMinutes(b.start_time)) : null;
   const endTime12 = b.end_time ? minutesTo12(parseTimeToMinutes(b.end_time)) : null;
+
+  let reminderSettings = { hours24: true, hours1: true, minutes10: true };
+  if (b.reminder_settings) {
+    try {
+      reminderSettings = typeof b.reminder_settings === 'string' ? JSON.parse(b.reminder_settings) : b.reminder_settings;
+    } catch (_) {}
+  }
 
   return {
     id: String(b.id),
@@ -75,6 +135,8 @@ const formatBooking = (b) => {
     },
     transactions: b.transactions || [],
     assignedPriests: b.assignedPriests || [],
+    reminders: reminderSettings,
+    reminderSettings,
     createdAt: b.created_at ? new Date(b.created_at).toISOString() : new Date().toISOString(),
     createdBy: b.created_by ? String(b.created_by) : null
   };
@@ -135,6 +197,11 @@ const createBooking = async (input, createdBy, conn = null) => {
     throw ApiError.badRequest('dateKey is required.');
   }
 
+  const kolkataNow = getKolkataNow();
+  if (dateKey < kolkataNow.dateStr) {
+    throw ApiError.badRequest('Cannot create a booking for a past date. Please select a future date.');
+  }
+
   // Timing resolution: start time & duration
   let startTimeStr = input.startTime || input.start_time;
   let durationMins = input.durationMinutes !== undefined ? input.durationMinutes : input.duration_minutes;
@@ -153,6 +220,13 @@ const createBooking = async (input, createdBy, conn = null) => {
 
   if (!startTimeStr) {
     throw ApiError.badRequest('startTime or timeSlot is required.');
+  }
+
+  if (dateKey === kolkataNow.dateStr) {
+    const startMins = parseTimeToMinutes(startTimeStr);
+    if (startMins !== null && startMins <= kolkataNow.currentMinutes) {
+      throw ApiError.badRequest('Cannot create a booking for a past time. Please select a future time.');
+    }
   }
 
   durationMins = Number(durationMins) || 60;
@@ -224,20 +298,28 @@ const createBooking = async (input, createdBy, conn = null) => {
 /**
  * List bookings with filtering.
  */
-const listBookings = async (filters) => {
+const listBookings = async (filters, role = null) => {
   const rows = await bookingModel.listBookings(filters);
-  return rows.map(formatBooking);
+  const formatted = rows.map(formatBooking);
+  if (role && isStaffRole(role)) {
+    return formatted.map((b) => sanitizeBookingForRole(b, role));
+  }
+  return formatted;
 };
 
 /**
  * Get booking details by ID.
  */
-const getBookingDetails = async (id) => {
+const getBookingDetails = async (id, role = null) => {
   const booking = await bookingModel.getBookingById(id);
   if (!booking) {
     throw ApiError.notFound('Booking not found.');
   }
-  return formatBooking(booking);
+  const formatted = formatBooking(booking);
+  if (role && isStaffRole(role)) {
+    return sanitizeBookingForRole(formatted, role);
+  }
+  return formatted;
 };
 
 /**
@@ -569,6 +651,8 @@ const completeSettlement = async (bookingId, payload, user) => {
 };
 
 module.exports = {
+  isStaffRole,
+  sanitizeBookingForRole,
   checkAvailability,
   createBooking,
   listBookings,
