@@ -166,6 +166,7 @@ const formatStaff = (row) => ({
   isDeleted: row.user_status ? String(row.user_status).toUpperCase() === 'DELETED' : false,
   createdAt: row.created_at ? dateIso(row.created_at) : null,
   updatedAt: row.updated_at ? dateIso(row.updated_at) : null,
+  email: row.user_email || row.email || null,
   // Backward-compatibility aliases for frontend
   designationTamil: row.designation,
   designationEnglish: row.designation,
