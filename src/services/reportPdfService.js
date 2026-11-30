@@ -240,6 +240,7 @@ const generateStaffBookingsPdf = async (reportData) => {
       {
         table: {
           headerRows: 1,
+          dontBreakRows: true,
           widths: [24, 62, 68, 86, 92, 84, 58, 62, 54, 54, 66, 66],
           body: tableBody
         },
@@ -438,6 +439,7 @@ const generateAllStaffSummaryPdf = async (reportData) => {
       {
         table: {
           headerRows: 1,
+          dontBreakRows: true,
           widths: [28, 56, 120, 100, 75, 50, 50, 95, 95, 95],
           body: tableBody
         },
@@ -454,20 +456,20 @@ const generateAllStaffSummaryPdf = async (reportData) => {
         unbreakable: true,
         margin: [0, 14, 0, 0],
         table: {
-          widths: ['16%', '16%', '16%', '26%', '26%'],
+          widths: ['15%', '15%', '23%', '23%', '24%'],
           body: [
             [
               { text: 'மொத்த பணியாளர்கள்\nTotal Staff', style: 'summaryLabel', alignment: 'center', fillColor: '#FAF8F5' },
               { text: 'மொத்த முன்பதிவுகள்\nTotal Bookings', style: 'summaryLabel', alignment: 'center', fillColor: '#FAF8F5' },
-              { text: 'நிறைவடைந்தவை\nCompleted', style: 'summaryLabel', alignment: 'center', fillColor: '#FAF8F5' },
               { text: 'மொத்த ஊதியப் பொறுப்பு\nTotal Remuneration', style: 'summaryLabel', alignment: 'center', fillColor: '#FAF8F5' },
+              { text: 'வழங்கப்பட்ட தொகை\nTotal Paid', style: 'summaryLabel', alignment: 'center', fillColor: '#FAF8F5' },
               { text: 'மொத்த நிலுவைத் தொகை\nTotal Pending Due', style: 'summaryLabel', alignment: 'center', fillColor: '#FAF8F5' }
             ],
             [
               { text: String(consolidatedTotals.totalStaff), style: 'summaryValue', alignment: 'center', fillColor: '#FAF8F5' },
               { text: String(consolidatedTotals.totalBookings), style: 'summaryValue', alignment: 'center', fillColor: '#FAF8F5' },
-              { text: String(consolidatedTotals.totalCompleted), style: 'summaryValueGold', alignment: 'center', fillColor: '#FAF8F5' },
               { text: formatINR(consolidatedTotals.grandTotalRemuneration), style: 'summaryValue', alignment: 'center', fillColor: '#FAF8F5' },
+              { text: formatINR(consolidatedTotals.grandTotalPaid), style: 'summaryValueGreen', alignment: 'center', fillColor: '#FAF8F5' },
               { text: formatINR(consolidatedTotals.grandTotalPending), style: 'summaryValueRed', alignment: 'center', fillColor: '#FAF8F5' }
             ]
           ]
