@@ -10,6 +10,7 @@ const deviceRoutes = require('./routes/deviceRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const panchangamRoutes = require('./routes/panchangamRoutes');
 const projectRoutes = require('./routes/projectRoutes');
+const reportRoutes = require('./routes/reportRoutes');
 const { notFoundHandler, errorHandler } = require('./middleware/errorMiddleware');
 const { sendSuccess } = require('./utils/response');
 
@@ -86,6 +87,7 @@ apiV1Router.use('/bookings', bookingRoutes);
 apiV1Router.use('/devices', deviceRoutes);
 apiV1Router.use('/notifications', notificationRoutes);
 apiV1Router.use('/panchangam', panchangamRoutes);
+apiV1Router.use('/reports', reportRoutes);
 apiV1Router.use('/', projectRoutes);
 
 app.use('/api/v1', apiV1Router);
