@@ -69,7 +69,10 @@ const getStaffBookingsReport = async (req, res, next) => {
  */
 const generateStaffBookingsPdf = async (req, res, next) => {
   try {
-    const { staffId, fromDate, toDate, status, remunerationStatus } = req.body;
+    const { staffId, fromDate, toDate, status, remunerationStatus, language } = req.body;
+    const reportLanguage = String(language || req.query?.language || 'en').toLowerCase().startsWith('ta')
+      ? 'ta'
+      : 'en';
 
     if (!staffId) {
       return sendError(res, 'பணியாளர் ஐடி அவசியம் (Staff ID is required)', 400);
@@ -95,7 +98,10 @@ const generateStaffBookingsPdf = async (req, res, next) => {
       return sendError(res, 'பணியாளர் விவரம் கிடைக்கவில்லை (Staff member not found)', 404);
     }
 
-    const { filename, filePath, relativeUrl } = await reportPdfService.generateStaffBookingsPdf(reportData);
+    const { filename, filePath, relativeUrl } = await reportPdfService.generateStaffBookingsPdf(
+      reportData,
+      { language: reportLanguage }
+    );
 
     const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
     const host = req.get('host') || 'localhost:5000';
@@ -104,6 +110,7 @@ const generateStaffBookingsPdf = async (req, res, next) => {
 
     return sendSuccess(res, 'PDF அறிக்கை வெற்றிகரமாக உருவாக்கப்பட்டது (Staff report PDF generated successfully)', {
       filename,
+      language: reportLanguage,
       downloadUrl: directDownloadUrl,
       staticUrl,
       summary: reportData.summary,
@@ -150,7 +157,10 @@ const getAllStaffSummaryReport = async (req, res, next) => {
  */
 const generateAllStaffSummaryPdf = async (req, res, next) => {
   try {
-    const { fromDate, toDate, staffRole } = req.body;
+    const { fromDate, toDate, staffRole, language } = req.body;
+    const reportLanguage = String(language || req.query?.language || 'en').toLowerCase().startsWith('ta')
+      ? 'ta'
+      : 'en';
 
     if (!isValidDateString(fromDate) || !isValidDateString(toDate)) {
       return sendError(res, 'செல்லுபடியாகும் தொடக்க மற்றும் இறுதி தேதியை உள்ளிடவும் (Valid fromDate and toDate required in YYYY-MM-DD format)', 400);
@@ -166,7 +176,10 @@ const generateAllStaffSummaryPdf = async (req, res, next) => {
       staffRole: staffRole || 'all'
     });
 
-    const { filename, filePath, relativeUrl } = await reportPdfService.generateAllStaffSummaryPdf(reportData);
+    const { filename, filePath, relativeUrl } = await reportPdfService.generateAllStaffSummaryPdf(
+      reportData,
+      { language: reportLanguage }
+    );
 
     const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
     const host = req.get('host') || 'localhost:5000';
@@ -175,6 +188,7 @@ const generateAllStaffSummaryPdf = async (req, res, next) => {
 
     return sendSuccess(res, 'அனைத்து பணியாளர் சுருக்க அறிக்கை PDF உருவாக்கப்பட்டது (All staff summary PDF generated successfully)', {
       filename,
+      language: reportLanguage,
       downloadUrl: directDownloadUrl,
       staticUrl,
       consolidatedTotals: reportData.consolidatedTotals,
