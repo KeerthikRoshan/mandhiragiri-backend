@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const bookingModel = require('../models/bookingModel');
 const projectModel = require('../models/projectModel');
+const { normalizeReminderSettings } = require('./bookingReminderService');
 const ApiError = require('../utils/ApiError');
 const { calculateBookingTimings, parseTimeToMinutes, minutesTo12 } = require('../utils/timeUtils');
 
@@ -76,12 +77,7 @@ const formatBooking = (b) => {
   const startTime12 = b.start_time ? minutesTo12(parseTimeToMinutes(b.start_time)) : null;
   const endTime12 = b.end_time ? minutesTo12(parseTimeToMinutes(b.end_time)) : null;
 
-  let reminderSettings = { hours24: true, hours1: true, minutes10: true };
-  if (b.reminder_settings) {
-    try {
-      reminderSettings = typeof b.reminder_settings === 'string' ? JSON.parse(b.reminder_settings) : b.reminder_settings;
-    } catch (_) {}
-  }
+  const reminderSettings = normalizeReminderSettings(b.reminder_settings);
 
   return {
     id: String(b.id),
@@ -472,21 +468,65 @@ const updateBooking = async (id, input, updatedBy, conn = null) => {
     }
   }
 
-  // Financials
+  // Financials: parse strictly and preserve existing DB values when omitted
+  const parseExplicitAmount = (fieldVal, fieldName) => {
+    const num = Number(fieldVal);
+    if (!Number.isFinite(num) || num < 0 || num > 10000000) {
+      throw ApiError.badRequest(`${fieldName} must be a valid amount between 0 and 10,000,000.`);
+    }
+    return num;
+  };
+
   if (input.totalEventCharge !== undefined || input.total_event_charge !== undefined) {
-    updateData.totalEventCharge = Number(input.totalEventCharge !== undefined ? input.totalEventCharge : input.total_event_charge) || 0;
+    updateData.totalEventCharge = parseExplicitAmount(
+      input.totalEventCharge !== undefined ? input.totalEventCharge : input.total_event_charge,
+      'totalEventCharge'
+    );
   }
   if (input.clientAdvanceAmount !== undefined || input.client_advance_amount !== undefined) {
-    updateData.clientAdvanceAmount = Number(input.clientAdvanceAmount !== undefined ? input.clientAdvanceAmount : input.client_advance_amount) || 0;
+    updateData.clientAdvanceAmount = parseExplicitAmount(
+      input.clientAdvanceAmount !== undefined ? input.clientAdvanceAmount : input.client_advance_amount,
+      'clientAdvanceAmount'
+    );
   }
   if (input.clientTotalReceived !== undefined || input.client_total_received !== undefined) {
-    updateData.clientTotalReceived = Number(input.clientTotalReceived !== undefined ? input.clientTotalReceived : input.client_total_received) || 0;
+    updateData.clientTotalReceived = parseExplicitAmount(
+      input.clientTotalReceived !== undefined ? input.clientTotalReceived : input.client_total_received,
+      'clientTotalReceived'
+    );
   }
   if (input.priestTotalPay !== undefined || input.priest_total_pay !== undefined) {
-    updateData.priestTotalPay = Number(input.priestTotalPay !== undefined ? input.priestTotalPay : input.priest_total_pay) || 0;
+    updateData.priestTotalPay = parseExplicitAmount(
+      input.priestTotalPay !== undefined ? input.priestTotalPay : input.priest_total_pay,
+      'priestTotalPay'
+    );
   }
   if (input.priestAdvancePaid !== undefined || input.priest_advance_paid !== undefined) {
-    updateData.priestAdvancePaid = Number(input.priestAdvancePaid !== undefined ? input.priestAdvancePaid : input.priest_advance_paid) || 0;
+    updateData.priestAdvancePaid = parseExplicitAmount(
+      input.priestAdvancePaid !== undefined ? input.priestAdvancePaid : input.priest_advance_paid,
+      'priestAdvancePaid'
+    );
+  }
+
+  // Enforce cross-field advance limits against effective (new OR existing) totals
+  const effectiveTotalCharge = updateData.totalEventCharge !== undefined
+    ? updateData.totalEventCharge
+    : Number(existing.total_event_charge || 0);
+  const effectiveClientAdvance = updateData.clientAdvanceAmount !== undefined
+    ? updateData.clientAdvanceAmount
+    : Number(existing.client_advance_amount || 0);
+  if (effectiveTotalCharge > 0 && effectiveClientAdvance > effectiveTotalCharge) {
+    throw ApiError.badRequest('Client advance amount cannot exceed total event charge.');
+  }
+
+  const effectivePriestPay = updateData.priestTotalPay !== undefined
+    ? updateData.priestTotalPay
+    : Number(existing.priest_total_pay || 0);
+  const effectivePriestAdvance = updateData.priestAdvancePaid !== undefined
+    ? updateData.priestAdvancePaid
+    : Number(existing.priest_advance_paid || 0);
+  if (effectivePriestPay > 0 && effectivePriestAdvance > effectivePriestPay) {
+    throw ApiError.badRequest('Priest advance paid cannot exceed priest total pay.');
   }
 
   await bookingModel.updateBooking(id, updateData, conn);

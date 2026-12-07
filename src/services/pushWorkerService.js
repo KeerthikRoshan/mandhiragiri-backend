@@ -3,6 +3,9 @@ const { pool } = require('../config/database');
 const { messaging } = require('../config/firebase');
 const deviceModel = require('../models/deviceModel');
 const deviceDeliveryModel = require('../models/deviceDeliveryModel');
+const webPushModel = require('../models/webPushModel');
+const webPushService = require('./webPushService');
+const { maskEndpoint } = require('../utils/webPushConfig');
 
 /**
  * Mask FCM token for safe logging
@@ -103,14 +106,17 @@ const claimPushJobsBatch = async ({ workerLeaseToken, batchSize = 10 }) => {
       [workerLeaseToken, ...candidateIds]
     );
 
-    // 3. Fetch full claimed jobs with canonical notification payload
+    // 3. Fetch full claimed jobs with canonical notification payload and recipient role
     const [claimedJobs] = await connection.execute(
       `SELECT 
          j.id, j.job_type, j.notification_id, j.recipient_user_id, j.entity_type, j.entity_id,
          j.attempts, j.status, j.lease_token, j.lease_expires_at, j.scheduled_at,
-         n.event_type, n.title_en, n.body_en, n.title_ta, n.body_ta
+         n.event_type, n.title_en, n.body_en, n.title_ta, n.body_ta, n.priority,
+         r.name AS recipient_role
        FROM notification_jobs j
        LEFT JOIN notifications n ON n.id = j.notification_id
+       LEFT JOIN users u ON u.id = j.recipient_user_id
+       LEFT JOIN roles r ON r.id = u.role_id
        WHERE j.id IN (${placeholders}) AND j.lease_token = ?;`,
       [...candidateIds, workerLeaseToken]
     );
@@ -158,21 +164,32 @@ const renewPushJobLease = async ({ jobId, workerLeaseToken, extensionMinutes = 5
  * @param {Object} [options.fcmClient=messaging] - FCM messaging client (injectable for unit tests)
  * @returns {Promise<{ status: string, deliveredCount: number, error?: string }>}
  */
-const processSinglePushJob = async (job, { workerLeaseToken, fcmClient = messaging }) => {
+const processSinglePushJob = async (
+  job,
+  { workerLeaseToken, fcmClient = messaging, webPushClient = webPushService }
+) => {
   const userId = job.recipient_user_id;
 
-  // 1. Fetch active registered devices for this user
-  const activeDevices = await deviceModel.getActiveDevicesForUser(userId);
+  // 1. Fetch active registered Android devices AND browser Web Push subscriptions for this user
+  const activeDevices = (await deviceModel.getActiveDevicesForUser(userId)) || [];
+  let activeWebSubs = [];
+  try {
+    activeWebSubs = (await webPushModel.getActiveSubscriptionsForUser(userId)) || [];
+  } catch (webLookupErr) {
+    if (webLookupErr?.code !== 'ER_NO_SUCH_TABLE') {
+      throw webLookupErr;
+    }
+  }
 
-  // If user has zero active devices, mark job COMPLETED and recipient SKIPPED
-  if (!activeDevices || activeDevices.length === 0) {
+  // If user has zero active FCM devices and zero active Web Push subscriptions, mark job COMPLETED and recipient SKIPPED
+  if (activeDevices.length === 0 && activeWebSubs.length === 0) {
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
 
       const [jobRes] = await conn.execute(
         `UPDATE notification_jobs
-         SET status = 'COMPLETED', lease_token = NULL, lease_expires_at = NULL, processed_at = UTC_TIMESTAMP(), last_error = 'No active registered devices'
+         SET status = 'COMPLETED', lease_token = NULL, lease_expires_at = NULL, processed_at = UTC_TIMESTAMP(), last_error = 'No active registered devices or web push subscriptions'
          WHERE id = ? AND lease_token = ? AND status = 'PROCESSING' AND lease_expires_at >= UTC_TIMESTAMP();`,
         [job.id, workerLeaseToken]
       );
@@ -193,17 +210,30 @@ const processSinglePushJob = async (job, { workerLeaseToken, fcmClient = messagi
     }
   }
 
-  // 2. Initialize device delivery records (idempotent via uq_job_device)
-  await deviceDeliveryModel.initDeviceDeliveries(pool, {
-    jobId: job.id,
-    devices: activeDevices
-  });
+  // 2. Initialize device & web push delivery rows (idempotent)
+  if (activeDevices.length > 0) {
+    await deviceDeliveryModel.initDeviceDeliveries(pool, {
+      jobId: job.id,
+      devices: activeDevices
+    });
+  }
+  if (activeWebSubs.length > 0) {
+    await webPushModel.initWebPushDeliveries(pool, {
+      jobId: job.id,
+      subscriptions: activeWebSubs
+    });
+  }
 
-  // 3. Select ONLY pending device deliveries (never retry permanently FAILED or already SENT devices)
-  const pendingDeliveries = await deviceDeliveryModel.getPendingDeviceDeliveries(pool, job.id);
+  // 3. Select ONLY pending deliveries for each transport
+  const pendingDeliveries = activeDevices.length > 0
+    ? await deviceDeliveryModel.getPendingDeviceDeliveries(pool, job.id)
+    : [];
+  const pendingWebDeliveries = activeWebSubs.length > 0
+    ? await webPushModel.getPendingWebPushDeliveries(pool, job.id)
+    : [];
   const correlationId = job.correlation_id || `corr_j${job.id}_n${job.notification_id || 0}_u${userId}`;
 
-  // 4. Dispatch FCM to each pending device
+  // 4. Dispatch FCM to each pending Android device (unchanged)
   let fcmAcceptedCount = 0;
   let lastErrorMessage = null;
   const isReminder = job.event_type?.startsWith('BOOKING_') || job.event_type === 'BOOKING_COMPLETED';
@@ -357,8 +387,108 @@ const processSinglePushJob = async (job, { workerLeaseToken, fcmClient = messagi
     }
   }
 
-  // 5. Evaluate terminal state based on deliveries summary
-  const summary = await deviceDeliveryModel.getDeliveriesSummary(pool, job.id);
+  // 4B. Dispatch Browser Web Push (VAPID) to pending web push subscriptions
+  if (pendingWebDeliveries.length > 0) {
+    const webPayload = webPushService.buildWebPushPayload(job);
+    for (const webDeliv of pendingWebDeliveries) {
+      try {
+        await webPushClient.sendWebPushNotification(webDeliv, webPayload);
+
+        console.log(JSON.stringify({
+          event: 'WEB_PUSH_ACCEPTED',
+          correlationId,
+          jobId: job.id,
+          notificationId: job.notification_id,
+          recipientUserId: userId,
+          subscriptionId: webDeliv.subscription_id,
+          maskedEndpoint: maskEndpoint(webDeliv.endpoint),
+          success: true
+        }));
+
+        await webPushModel.updateWebPushDeliveryOutcomeFenced({
+          deliveryId: webDeliv.id,
+          jobId: job.id,
+          workerLeaseToken,
+          status: 'SENT'
+        });
+      } catch (webErr) {
+        const statusCode = Number(webErr?.statusCode || webErr?.status || 0);
+        lastErrorMessage = webErr.message || `Web Push HTTP ${statusCode || 'ERROR'}`;
+
+        if (webErr?.code === 'VAPID_NOT_CONFIGURED') {
+          console.error(JSON.stringify({
+            event: 'WEB_PUSH_SERVER_CONFIG_ERROR',
+            correlationId,
+            jobId: job.id,
+            recipientUserId: userId,
+            subscriptionId: webDeliv.subscription_id,
+            errorMessage: lastErrorMessage
+          }));
+
+          await webPushModel.updateWebPushDeliveryOutcomeFenced({
+            deliveryId: webDeliv.id,
+            jobId: job.id,
+            workerLeaseToken,
+            status: 'FAILED',
+            error: lastErrorMessage
+          });
+        } else if (webPushService.isPermanentWebPushError(webErr)) {
+          console.warn(JSON.stringify({
+            event: 'WEB_PUSH_SUBSCRIPTION_EXPIRED',
+            correlationId,
+            jobId: job.id,
+            notificationId: job.notification_id,
+            recipientUserId: userId,
+            subscriptionId: webDeliv.subscription_id,
+            maskedEndpoint: maskEndpoint(webDeliv.endpoint),
+            statusCode,
+            errorMessage: lastErrorMessage
+          }));
+
+          await webPushModel.updateWebPushDeliveryOutcomeFenced({
+            deliveryId: webDeliv.id,
+            jobId: job.id,
+            workerLeaseToken,
+            status: 'FAILED',
+            error: `HTTP ${statusCode}: ${lastErrorMessage}`
+          });
+
+          await webPushModel.deactivateSubscriptionFenced({
+            subscriptionId: webDeliv.subscription_id,
+            jobId: job.id,
+            workerLeaseToken,
+            error: `HTTP ${statusCode}: expired/invalid endpoint`
+          });
+        } else {
+          const nextWebAttempts = (webDeliv.attempts || 0) + 1;
+          await webPushModel.updateWebPushDeliveryOutcomeFenced({
+            deliveryId: webDeliv.id,
+            jobId: job.id,
+            workerLeaseToken,
+            status: nextWebAttempts >= 3 ? 'FAILED' : 'PENDING',
+            error: nextWebAttempts >= 3
+              ? `Web Push delivery attempts exhausted (3 attempts): ${lastErrorMessage}`
+              : lastErrorMessage
+          });
+        }
+      }
+    }
+  }
+
+  // 5. Evaluate combined terminal state across FCM + Web Push deliveries
+  const fcmSummary = activeDevices.length > 0
+    ? await deviceDeliveryModel.getDeliveriesSummary(pool, job.id)
+    : { total: 0, sent: 0, failed: 0, pending: 0 };
+  const webSummary = activeWebSubs.length > 0
+    ? await webPushModel.getWebPushDeliveriesSummary(pool, job.id)
+    : { total: 0, sent: 0, failed: 0, pending: 0 };
+
+  const summary = {
+    total: Number(fcmSummary.total || 0) + Number(webSummary.total || 0),
+    sent: Number(fcmSummary.sent || 0) + Number(webSummary.sent || 0),
+    failed: Number(fcmSummary.failed || 0) + Number(webSummary.failed || 0),
+    pending: Number(fcmSummary.pending || 0) + Number(webSummary.pending || 0)
+  };
   const conn = await pool.getConnection();
 
   try {
@@ -532,6 +662,7 @@ const processPushQueue = async ({
   workerLeaseToken = crypto.randomUUID(),
   batchSize = 10,
   fcmClient = messaging,
+  webPushClient = webPushService,
   isTimeBudgetAvailable = () => true
 } = {}) => {
   if (!isTimeBudgetAvailable()) {
@@ -545,7 +676,7 @@ const processPushQueue = async ({
     if (!isTimeBudgetAvailable()) {
       break;
     }
-    const outcome = await processSinglePushJob(job, { workerLeaseToken, fcmClient });
+    const outcome = await processSinglePushJob(job, { workerLeaseToken, fcmClient, webPushClient });
     results.push({ jobId: job.id, ...outcome });
   }
 

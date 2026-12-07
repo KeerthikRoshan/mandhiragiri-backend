@@ -35,7 +35,8 @@
     "morgan": "^1.10.1",
     "multer": "^2.5.0",
     "mysql2": "^3.26.0",
-    "pdfmake": "^0.3.15"
+    "pdfmake": "^0.3.15",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "nodemon": "^3.1.14"

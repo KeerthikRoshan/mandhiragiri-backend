@@ -11,33 +11,44 @@ const notificationRoutes = require('./routes/notificationRoutes');
 const panchangamRoutes = require('./routes/panchangamRoutes');
 const projectRoutes = require('./routes/projectRoutes');
 const reportRoutes = require('./routes/reportRoutes');
+const webPushRoutes = require('./routes/webPushRoutes');
 const { notFoundHandler, errorHandler } = require('./middleware/errorMiddleware');
 const { sendSuccess } = require('./utils/response');
+const { getAllowedBrowserOrigins, normalizeOrigin } = require('./utils/authCookie');
 
 const app = express();
+app.set('trust proxy', 1); // Single trusted reverse proxy hop behind Hostinger HTTPS/Passenger proxy
 const uploadsDirectory = path.resolve(__dirname, '..', 'uploads');
 
 // 1. Security HTTP Headers
 app.use(helmet());
 
-// 2. CORS configuration
-const rawCorsOrigin = process.env.CORS_ORIGIN || '*';
-const allowedOrigins = rawCorsOrigin === '*'
-  ? '*'
-  : rawCorsOrigin.split(',').map((o) => o.trim());
-
+// 2. CORS configuration (never combine wildcard '*' with credentials: true)
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests with no origin (e.g. mobile applications, curl, server-to-server)
+      // Allow requests with no origin (e.g. React Native Android app, curl, server-to-server)
       if (!origin) return callback(null, true);
-      if (allowedOrigins === '*' || allowedOrigins.includes(origin)) {
+      const allowedOrigins = getAllowedBrowserOrigins();
+      const normalized = normalizeOrigin(origin);
+      if (allowedOrigins.includes(normalized)) {
         return callback(null, true);
       }
       return callback(null, false);
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'x-idempotency-key', 'idempotency-key', 'X-Idempotency-Key'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'Accept-Language',
+      'X-Auth-Mode',
+      'X-CSRF-Token',
+      'X-Requested-With',
+      'Idempotency-Key',
+      'x-idempotency-key',
+      'idempotency-key',
+      'X-Idempotency-Key'
+    ],
     credentials: true
   })
 );
@@ -88,6 +99,7 @@ apiV1Router.use('/devices', deviceRoutes);
 apiV1Router.use('/notifications', notificationRoutes);
 apiV1Router.use('/panchangam', panchangamRoutes);
 apiV1Router.use('/reports', reportRoutes);
+apiV1Router.use('/web-push', webPushRoutes);
 apiV1Router.use('/', projectRoutes);
 
 app.use('/api/v1', apiV1Router);

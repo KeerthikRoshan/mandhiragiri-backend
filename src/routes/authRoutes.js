@@ -9,8 +9,23 @@ const {
   authenticate,
   loginRateLimiter
 } = require('../middleware/authMiddleware');
+const {
+  validateCookieOrigin,
+  validateCookieCsrf
+} = require('../middleware/csrfMiddleware');
 
 const router = express.Router();
+
+/**
+ * @route   GET /api/v1/auth/csrf
+ * @desc    Issue or read CSRF token for browser cookie authentication bootstrap
+ * @access  Public (Origin/CORS restricted)
+ */
+router.get(
+  '/csrf',
+  validateCookieOrigin,
+  authController.getCsrfToken
+);
 
 /**
  * @route   POST /api/v1/auth/login
@@ -20,6 +35,7 @@ const router = express.Router();
 router.post(
   '/login',
   loginRateLimiter,
+  validateCookieOrigin,
   validateLogin,
   authController.login
 );
@@ -32,6 +48,7 @@ router.post(
 router.post(
   '/staff-login',
   loginRateLimiter,
+  validateCookieOrigin,
   validateLogin,
   authController.staffLogin
 );
@@ -43,6 +60,7 @@ router.post(
  */
 router.post(
   '/refresh',
+  validateCookieCsrf,
   validateRefreshToken,
   authController.refresh
 );
@@ -54,6 +72,7 @@ router.post(
  */
 router.post(
   '/logout',
+  validateCookieCsrf,
   authController.logout
 );
 

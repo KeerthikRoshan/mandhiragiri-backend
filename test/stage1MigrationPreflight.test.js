@@ -44,11 +44,13 @@ describe('Stage 1: Migration 014 & Schema Preflight Verification', () => {
     assert.ok(colRows.length >= 1);
   });
 
-  it('Database Preflight: asserts zero orphan NULL-notification jobs exist', async () => {
+  it('Database Preflight: asserts zero orphan NULL-notification PUSH_DELIVERY jobs exist', async () => {
     const [rows] = await pool.execute(`
-      SELECT COUNT(*) AS null_jobs_count FROM notification_jobs WHERE notification_id IS NULL;
+      SELECT COUNT(*) AS null_jobs_count
+      FROM notification_jobs
+      WHERE job_type = 'PUSH_DELIVERY' AND notification_id IS NULL;
     `);
-    assert.equal(rows[0].null_jobs_count, 0, 'Must have zero orphan NULL notification jobs before migration');
+    assert.equal(rows[0].null_jobs_count, 0, 'Must have zero orphan NULL-notification PUSH_DELIVERY jobs');
   });
 
   it('Database Preflight: confirms user_devices schema structure has required columns', async () => {

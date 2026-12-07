@@ -8,7 +8,7 @@ const pushWorkerService = require('../src/services/pushWorkerService');
 const notificationModel = require('../src/models/notificationModel');
 const deviceModel = require('../src/models/deviceModel');
 const deviceDeliveryModel = require('../src/models/deviceDeliveryModel');
-const { pool } = require('../src/config/database');
+const { pool, closePool } = require('../src/config/database');
 
 test('Staff Leave Request Notification & Decision Lifecycle Suite', async (t) => {
   const originalPoolExecute = pool.execute;
@@ -198,10 +198,14 @@ test('Staff Leave Request Notification & Decision Lifecycle Suite', async (t) =>
 
   await t.test('7. triggerImmediateOutboxProcessing is non-blocking and concurrency-safe', async () => {
     assert.equal(typeof outboxProcessorService.triggerImmediateOutboxProcessing, 'function');
-    // Verify it doesn't throw when invoked
     assert.doesNotThrow(() => {
       outboxProcessorService.triggerImmediateOutboxProcessing();
       outboxProcessorService.triggerImmediateOutboxProcessing();
     });
+  });
+
+  t.after(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await closePool();
   });
 });

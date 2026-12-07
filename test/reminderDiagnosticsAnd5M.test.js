@@ -8,69 +8,71 @@ const notificationModel = require('../src/models/notificationModel');
 const { getQueueHealthData } = require('../scripts/monitorNotificationQueues');
 const { NOTIFICATION_EVENTS, JOB_TYPES } = require('../src/constants/notificationConstants');
 
-describe('Booking Reminders (24H, 1H, 5M) & FCM Push Diagnostics Tests', () => {
+describe('Booking Reminders (5D..1D, 1H, 10M) & FCM Push Diagnostics Tests', () => {
 
   describe('1. Reminder Schedule Calculations & Timezone Accuracy (Asia/Kolkata +05:30 -> UTC)', () => {
-    it('calculates exact 24h, 1h, and 5m UTC trigger timestamps for an Asia/Kolkata booking', () => {
-      // 15 Nov 2026, 8:30 PM IST (20:30) is 15 Nov 2026 15:00:00 UTC
-      const dateKey = '2026-11-15';
+    it('calculates exact 5D..1D, 1h, and 10m UTC trigger timestamps for an Asia/Kolkata booking', () => {
+      // 15 Dec 2026, 8:30 PM IST (20:30) is 15 Dec 2026 15:00:00 UTC
+      const dateKey = '2026-12-15';
       const startTime = '20:30:00';
-      const now = new Date('2026-11-10T00:00:00.000Z');
+      const now = new Date('2026-12-09T00:00:00.000Z');
 
       const schedule = bookingReminderService.calculateReminderSchedule({ dateKey, startTime, now });
 
-      assert.equal(schedule.eventStart.toISOString(), '2026-11-15T15:00:00.000Z');
-      assert.equal(schedule.scheduledAt24h.toISOString(), '2026-11-14T15:00:00.000Z');
-      assert.equal(schedule.scheduledAt1h.toISOString(), '2026-11-15T14:00:00.000Z');
-      assert.equal(schedule.scheduledAt5m.toISOString(), '2026-11-15T14:55:00.000Z');
+      assert.equal(schedule.eventStart.toISOString(), '2026-12-15T15:00:00.000Z');
+      assert.equal(schedule.scheduledAt5d.toISOString(), '2026-12-10T15:00:00.000Z');
+      assert.equal(schedule.scheduledAt1d.toISOString(), '2026-12-14T15:00:00.000Z');
+      assert.equal(schedule.scheduledAt1h.toISOString(), '2026-12-15T14:00:00.000Z');
+      assert.equal(schedule.scheduledAt10m.toISOString(), '2026-12-15T14:50:00.000Z');
 
-      assert.equal(schedule.shouldSchedule24h, true);
+      assert.equal(schedule.shouldSchedule5d, true);
+      assert.equal(schedule.shouldSchedule1d, true);
       assert.equal(schedule.shouldSchedule1h, true);
-      assert.equal(schedule.shouldSchedule5m, true);
+      assert.equal(schedule.shouldSchedule10m, true);
     });
 
-    it('edge case: booking created < 24h before start schedules ONLY 1h and 5m reminders', () => {
+    it('edge case: booking created < 24h before start schedules ONLY 1h and 10m reminders', () => {
       // Booking at 20:30 IST (15:00 UTC); created at 12:00 UTC (3 hours before event)
-      const dateKey = '2026-11-15';
+      const dateKey = '2026-12-15';
       const startTime = '20:30:00';
-      const now = new Date('2026-11-15T12:00:00.000Z'); // 3 hours before start
+      const now = new Date('2026-12-15T12:00:00.000Z'); // 3 hours before start
 
       const schedule = bookingReminderService.calculateReminderSchedule({ dateKey, startTime, now });
 
-      assert.equal(schedule.shouldSchedule24h, false); // 24h in the past
-      assert.equal(schedule.shouldSchedule1h, true);  // 1h in future (14:00 > 12:00)
-      assert.equal(schedule.shouldSchedule5m, true);  // 5m in future (14:55 > 12:00)
+      assert.equal(schedule.shouldSchedule1d, false);  // 1d in the past
+      assert.equal(schedule.shouldSchedule1h, true);   // 1h in future (14:00 > 12:00)
+      assert.equal(schedule.shouldSchedule10m, true);  // 10m in future (14:50 > 12:00)
     });
 
-    it('edge case: booking created < 1h before start schedules ONLY 5m reminder', () => {
+    it('edge case: booking created < 1h before start schedules ONLY 10m reminder', () => {
       // Created at 14:30 UTC (30 minutes before event)
-      const dateKey = '2026-11-15';
+      const dateKey = '2026-12-15';
       const startTime = '20:30:00';
-      const now = new Date('2026-11-15T14:30:00.000Z');
+      const now = new Date('2026-12-15T14:30:00.000Z');
 
       const schedule = bookingReminderService.calculateReminderSchedule({ dateKey, startTime, now });
 
-      assert.equal(schedule.shouldSchedule24h, false);
+      assert.equal(schedule.shouldSchedule1d, false);
       assert.equal(schedule.shouldSchedule1h, false);
-      assert.equal(schedule.shouldSchedule5m, true); // 14:55 > 14:30
+      assert.equal(schedule.shouldSchedule10m, true); // 14:50 > 14:30
     });
 
-    it('edge case: booking created < 5m before start or in past schedules zero reminders', () => {
-      // Created at 14:58 UTC (2 minutes before event)
-      const dateKey = '2026-11-15';
+    it('edge case: booking created < 10m before start or in past schedules zero reminders', () => {
+      // Created at 14:55 UTC (5 minutes before event)
+      const dateKey = '2026-12-15';
       const startTime = '20:30:00';
-      const now = new Date('2026-11-15T14:58:00.000Z');
+      const now = new Date('2026-12-15T14:55:00.000Z');
 
       const schedule = bookingReminderService.calculateReminderSchedule({ dateKey, startTime, now });
 
-      assert.equal(schedule.shouldSchedule24h, false);
+      assert.equal(schedule.shouldSchedule1d, false);
       assert.equal(schedule.shouldSchedule1h, false);
-      assert.equal(schedule.shouldSchedule5m, false);
+      assert.equal(schedule.shouldSchedule10m, false);
     });
   });
 
   describe('2. Idempotency Key Format & Database Scheduling', () => {
-    it('scheduleBookingReminders inserts 3 reminder jobs with standardized keys', async () => {
+    it('scheduleBookingReminders inserts 7 reminder jobs (5D..1D, 1H, 10M) with standardized keys', async () => {
       const conn = await pool.getConnection();
       try {
         await conn.beginTransaction();
@@ -90,27 +92,28 @@ describe('Booking Reminders (24H, 1H, 5M) & FCM Push Diagnostics Tests', () => {
           now
         });
 
-        assert.equal(scheduledJobs.length, 3);
-        assert.equal(scheduledJobs[0].idempotencyKey, `booking_${testBookingId}_version_${testVersion}_24H`);
-        assert.equal(scheduledJobs[1].idempotencyKey, `booking_${testBookingId}_version_${testVersion}_1H`);
-        assert.equal(scheduledJobs[2].idempotencyKey, `booking_${testBookingId}_version_${testVersion}_5M`);
+        assert.equal(scheduledJobs.length, 7);
+        assert.equal(scheduledJobs[0].idempotencyKey, `booking_${testBookingId}_version_${testVersion}_5D`);
+        assert.equal(scheduledJobs[4].idempotencyKey, `booking_${testBookingId}_version_${testVersion}_1D`);
+        assert.equal(scheduledJobs[5].idempotencyKey, `booking_${testBookingId}_version_${testVersion}_1H`);
+        assert.equal(scheduledJobs[6].idempotencyKey, `booking_${testBookingId}_version_${testVersion}_10M`);
 
         // Verify rows in database
         const [rows] = await conn.execute(
           `SELECT job_type, idempotency_key, status FROM notification_jobs WHERE entity_id = ? ORDER BY id ASC;`,
           [String(testBookingId)]
         );
-        assert.equal(rows.length, 3);
-        assert.equal(rows[0].job_type, 'BOOKING_24H_REMINDER');
-        assert.equal(rows[1].job_type, 'BOOKING_1H_REMINDER');
-        assert.equal(rows[2].job_type, 'BOOKING_5M_REMINDER');
+        assert.equal(rows.length, 7);
+        assert.equal(rows[0].job_type, 'BOOKING_5D_REMINDER');
+        assert.equal(rows[5].job_type, 'BOOKING_1H_REMINDER');
+        assert.equal(rows[6].job_type, 'BOOKING_10M_REMINDER');
 
-        // Verify cancelBookingReminders cancels all 3
+        // Verify cancelBookingReminders cancels all 7
         const cancelledCount = await bookingReminderService.cancelBookingReminders(conn, {
           bookingId: testBookingId,
           reason: 'Booking rescheduled or cancelled'
         });
-        assert.equal(cancelledCount, 3);
+        assert.equal(cancelledCount, 7);
 
         const [cancelledRows] = await conn.execute(
           `SELECT status, last_error FROM notification_jobs WHERE entity_id = ?;`,
@@ -156,20 +159,21 @@ describe('Booking Reminders (24H, 1H, 5M) & FCM Push Diagnostics Tests', () => {
         await conn.beginTransaction();
 
         // Insert dummy booking with schedule_version = 2
+        const futureDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
         await conn.execute(`
-          INSERT INTO bookings (id, booking_number, title, date_key, start_time, time_slot, schedule_version, status, is_deleted, created_by)
-          VALUES (999902, 'BKG-STALE-01', 'Stale Test Pooja', '2026-11-20', '10:00:00', '10:00 AM', 2, 'confirmed', 0, 1)
-          ON DUPLICATE KEY UPDATE schedule_version = 2, status = 'confirmed';
-        `);
+          INSERT INTO bookings (id, booking_number, title, client_name, client_phone, location, category, category_label_tamil, date_key, start_time, time_slot, priest_id, priest_name, schedule_version, status, is_deleted, created_by)
+          VALUES (999902, 'BKG-STALE-01', 'Stale Test Pooja', 'Test Devotee', '9876543210', 'Mandhiragiri Temple', 'temple', 'கோவில் பூஜை', ?, '10:00:00', '10:00 AM', 'STAFF-1', 'Test Priest', 2, 'confirmed', 0, 1)
+          ON DUPLICATE KEY UPDATE schedule_version = 2, status = 'confirmed', date_key = VALUES(date_key);
+        `, [futureDate]);
 
         // Insert dummy reminder job with stale schedule_version = 1
-        const staleJobKey = 'booking_999902_version_1_5M';
+        const staleJobKey = 'booking_999902_version_1_10M';
         await conn.execute(`
           INSERT INTO notification_jobs (
             id, job_type, recipient_user_id, entity_type, entity_id, schedule_version,
             scheduled_at, status, lease_token, lease_expires_at, attempts, idempotency_key
           ) VALUES (
-            999902, 'BOOKING_5M_REMINDER', 1, 'booking', '999902', 1,
+            999902, 'BOOKING_10M_REMINDER', 1, 'booking', '999902', 1,
             NOW() - INTERVAL 1 MINUTE, 'PROCESSING', 'worker-test-token', NOW() + INTERVAL 5 MINUTE, 1, ?
           ) ON DUPLICATE KEY UPDATE status = 'PROCESSING', lease_token = 'worker-test-token', lease_expires_at = NOW() + INTERVAL 5 MINUTE;
         `, [staleJobKey]);
@@ -177,7 +181,7 @@ describe('Booking Reminders (24H, 1H, 5M) & FCM Push Diagnostics Tests', () => {
         await conn.commit();
 
         const outcome = await bookingReminderService.processSingleReminderJob(
-          { id: 999902, entity_id: '999902', schedule_version: 1, job_type: 'BOOKING_5M_REMINDER' },
+          { id: 999902, entity_id: '999902', schedule_version: 1, job_type: 'BOOKING_10M_REMINDER' },
           { workerLeaseToken: 'worker-test-token' }
         );
 
@@ -186,7 +190,7 @@ describe('Booking Reminders (24H, 1H, 5M) & FCM Push Diagnostics Tests', () => {
 
         // Verify no outbox event was created for the stale reminder
         const [outbox] = await pool.execute(
-          `SELECT id FROM notification_outbox WHERE entity_id = '999902' AND event_type = 'BOOKING_5M_REMINDER';`
+          `SELECT id FROM notification_outbox WHERE entity_id = '999902' AND event_type = 'BOOKING_10M_REMINDER';`
         );
         assert.equal(outbox.length, 0);
 
@@ -203,26 +207,27 @@ describe('Booking Reminders (24H, 1H, 5M) & FCM Push Diagnostics Tests', () => {
       try {
         await conn.beginTransaction();
 
+        const futureDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
         await conn.execute(`
-          INSERT INTO bookings (id, booking_number, title, date_key, start_time, time_slot, schedule_version, status, is_deleted, created_by)
-          VALUES (999903, 'BKG-COMPLETED-01', 'Completed Pooja', '2026-11-20', '10:00:00', '10:00 AM', 1, 'completed', 0, 1)
-          ON DUPLICATE KEY UPDATE status = 'completed';
-        `);
+          INSERT INTO bookings (id, booking_number, title, client_name, client_phone, location, category, category_label_tamil, date_key, start_time, time_slot, priest_id, priest_name, schedule_version, status, is_deleted, created_by)
+          VALUES (999903, 'BKG-COMPLETED-01', 'Completed Pooja', 'Test Devotee', '9876543210', 'Mandhiragiri Temple', 'temple', 'கோவில் பூஜை', ?, '10:00:00', '10:00 AM', 'STAFF-1', 'Test Priest', 1, 'completed', 0, 1)
+          ON DUPLICATE KEY UPDATE status = 'completed', date_key = VALUES(date_key);
+        `, [futureDate]);
 
         await conn.execute(`
           INSERT INTO notification_jobs (
             id, job_type, recipient_user_id, entity_type, entity_id, schedule_version,
             scheduled_at, status, lease_token, lease_expires_at, attempts, idempotency_key
           ) VALUES (
-            999903, 'BOOKING_5M_REMINDER', 1, 'booking', '999903', 1,
-            NOW() - INTERVAL 1 MINUTE, 'PROCESSING', 'worker-test-token-2', NOW() + INTERVAL 5 MINUTE, 1, 'booking_999903_version_1_5M'
+            999903, 'BOOKING_10M_REMINDER', 1, 'booking', '999903', 1,
+            NOW() - INTERVAL 1 MINUTE, 'PROCESSING', 'worker-test-token-2', NOW() + INTERVAL 5 MINUTE, 1, 'booking_999903_version_1_10M'
           ) ON DUPLICATE KEY UPDATE status = 'PROCESSING', lease_token = 'worker-test-token-2', lease_expires_at = NOW() + INTERVAL 5 MINUTE;
         `);
 
         await conn.commit();
 
         const outcome = await bookingReminderService.processSingleReminderJob(
-          { id: 999903, entity_id: '999903', schedule_version: 1, job_type: 'BOOKING_5M_REMINDER' },
+          { id: 999903, entity_id: '999903', schedule_version: 1, job_type: 'BOOKING_10M_REMINDER' },
           { workerLeaseToken: 'worker-test-token-2' }
         );
 

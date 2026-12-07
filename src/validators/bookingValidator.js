@@ -54,26 +54,54 @@ const validate = (rules) => async (req, res, next) => {
   return sendError(res, 'Validation failed for the submitted fields.', 400, errors);
 };
 
-const normalizeBookingBody = (req) => {
+const normalizeBookingBody = (req, { isUpdate = false } = {}) => {
   const b = req.body || {};
+  const hasAny = (...keys) => keys.some((k) => Object.prototype.hasOwnProperty.call(b, k) && b[k] !== undefined);
+
   // Normalize date
-  req.body.dateKey = b.dateKey || b.date || b.booking_date;
+  if (!isUpdate || hasAny('dateKey', 'date', 'booking_date')) {
+    req.body.dateKey = b.dateKey !== undefined ? b.dateKey : (b.date !== undefined ? b.date : b.booking_date);
+  }
   // Normalize client name
-  req.body.clientName = b.clientName || b.client_name;
+  if (!isUpdate || hasAny('clientName', 'client_name')) {
+    req.body.clientName = b.clientName !== undefined ? b.clientName : b.client_name;
+  }
   // Normalize phone
-  req.body.phone = b.phone || b.clientPhone || b.client_phone || b.mobileNumber;
+  if (!isUpdate || hasAny('phone', 'clientPhone', 'client_phone', 'mobileNumber')) {
+    req.body.phone = b.phone !== undefined
+      ? b.phone
+      : (b.clientPhone !== undefined
+        ? b.clientPhone
+        : (b.client_phone !== undefined ? b.client_phone : b.mobileNumber));
+  }
   // Normalize alternate phone
-  req.body.alternatePhone = b.alternatePhone !== undefined ? b.alternatePhone : (b.alternate_phone !== undefined ? b.alternate_phone : null);
+  if (!isUpdate || hasAny('alternatePhone', 'alternate_phone')) {
+    req.body.alternatePhone = b.alternatePhone !== undefined
+      ? b.alternatePhone
+      : (b.alternate_phone !== undefined ? b.alternate_phone : null);
+  }
   // Normalize start time
-  req.body.startTime = b.startTime || b.start_time;
+  if (!isUpdate || hasAny('startTime', 'start_time')) {
+    req.body.startTime = b.startTime !== undefined ? b.startTime : b.start_time;
+  }
   // Normalize duration
-  req.body.durationMinutes = b.durationMinutes !== undefined ? b.durationMinutes : (b.duration_minutes !== undefined ? b.duration_minutes : 60);
+  if (!isUpdate || hasAny('durationMinutes', 'duration_minutes')) {
+    req.body.durationMinutes = b.durationMinutes !== undefined
+      ? b.durationMinutes
+      : (b.duration_minutes !== undefined ? b.duration_minutes : 60);
+  }
   // Normalize venue
-  req.body.venueType = b.venueType || b.venue_type || 'home';
+  if (!isUpdate || hasAny('venueType', 'venue_type')) {
+    req.body.venueType = b.venueType || b.venue_type || (isUpdate ? b.venueType : 'home');
+  }
   // Normalize category
-  req.body.category = b.category || 'outdoor';
+  if (!isUpdate || hasAny('category')) {
+    req.body.category = b.category || (isUpdate ? b.category : 'outdoor');
+  }
   // Normalize samagri
-  req.body.samagriBy = b.samagriBy || b.samagri_by || 'customer';
+  if (!isUpdate || hasAny('samagriBy', 'samagri_by')) {
+    req.body.samagriBy = b.samagriBy || b.samagri_by || (isUpdate ? b.samagriBy : 'customer');
+  }
   // Normalize address, area, pincode, notes
   if (b.address !== undefined) req.body.address = b.address;
   if (b.area !== undefined) req.body.area = b.area;
@@ -81,12 +109,36 @@ const normalizeBookingBody = (req) => {
   if (b.notes !== undefined) req.body.notes = b.notes;
   if (b.location !== undefined) req.body.location = b.location;
 
-  // Normalize finances
-  req.body.totalEventCharge = b.totalEventCharge !== undefined ? b.totalEventCharge : (b.total_event_charge !== undefined ? b.total_event_charge : 0);
-  req.body.clientAdvanceAmount = b.clientAdvanceAmount !== undefined ? b.clientAdvanceAmount : (b.client_advance_amount !== undefined ? b.client_advance_amount : 0);
-  req.body.clientTotalReceived = b.clientTotalReceived !== undefined ? b.clientTotalReceived : (b.client_total_received !== undefined ? b.client_total_received : req.body.clientAdvanceAmount);
-  req.body.priestTotalPay = b.priestTotalPay !== undefined ? b.priestTotalPay : (b.priest_total_pay !== undefined ? b.priest_total_pay : 0);
-  req.body.priestAdvancePaid = b.priestAdvancePaid !== undefined ? b.priestAdvancePaid : (b.priest_advance_paid !== undefined ? b.priest_advance_paid : 0);
+  // Normalize finances: never default omitted financial fields to zero on partial updates
+  if (!isUpdate || hasAny('totalEventCharge', 'total_event_charge')) {
+    req.body.totalEventCharge = b.totalEventCharge !== undefined
+      ? b.totalEventCharge
+      : (b.total_event_charge !== undefined ? b.total_event_charge : 0);
+  }
+  if (!isUpdate || hasAny('clientAdvanceAmount', 'client_advance_amount')) {
+    req.body.clientAdvanceAmount = b.clientAdvanceAmount !== undefined
+      ? b.clientAdvanceAmount
+      : (b.client_advance_amount !== undefined ? b.client_advance_amount : 0);
+  }
+  if (!isUpdate) {
+    req.body.clientTotalReceived = b.clientTotalReceived !== undefined
+      ? b.clientTotalReceived
+      : (b.client_total_received !== undefined ? b.client_total_received : req.body.clientAdvanceAmount);
+  } else if (hasAny('clientTotalReceived', 'client_total_received')) {
+    req.body.clientTotalReceived = b.clientTotalReceived !== undefined
+      ? b.clientTotalReceived
+      : b.client_total_received;
+  }
+  if (!isUpdate || hasAny('priestTotalPay', 'priest_total_pay')) {
+    req.body.priestTotalPay = b.priestTotalPay !== undefined
+      ? b.priestTotalPay
+      : (b.priest_total_pay !== undefined ? b.priest_total_pay : 0);
+  }
+  if (!isUpdate || hasAny('priestAdvancePaid', 'priest_advance_paid')) {
+    req.body.priestAdvancePaid = b.priestAdvancePaid !== undefined
+      ? b.priestAdvancePaid
+      : (b.priest_advance_paid !== undefined ? b.priest_advance_paid : 0);
+  }
 
   // Normalize priestId
   const rawPriests = b.priestId || b.priest_id || b.priestIds || b.priest_ids;
@@ -208,7 +260,7 @@ const bookingRules = [
 
 const updateBookingRules = [
   body().custom((val, { req }) => {
-    normalizeBookingBody(req);
+    normalizeBookingBody(req, { isUpdate: true });
     return true;
   }),
   body('dateKey').optional({ values: 'falsy' })
@@ -259,25 +311,29 @@ const updateBookingRules = [
   body('category').optional({ values: 'falsy' }),
   body('priestId').optional({ values: 'falsy' }).trim().notEmpty()
     .withMessage('Priest ID cannot be empty.'),
-  body('totalEventCharge').optional({ values: 'falsy' }).isFloat({ min: 0, max: 10000000 }).toFloat()
+  body('totalEventCharge').optional().isFloat({ min: 0, max: 10000000 }).toFloat()
     .withMessage('Total event charge must be between 0 and 10,000,000.'),
-  body('clientAdvanceAmount').optional({ values: 'falsy' }).isFloat({ min: 0 }).toFloat()
+  body('clientAdvanceAmount').optional().isFloat({ min: 0, max: 10000000 }).toFloat()
     .withMessage('Client advance must be zero or more.'),
-  body('priestTotalPay').optional({ values: 'falsy' }).isFloat({ min: 0, max: 10000000 }).toFloat()
+  body('clientTotalReceived').optional().isFloat({ min: 0, max: 10000000 }).toFloat()
+    .withMessage('Client total received must be zero or more.'),
+  body('priestTotalPay').optional().isFloat({ min: 0, max: 10000000 }).toFloat()
     .withMessage('Priest total pay must be between 0 and 10,000,000.'),
-  body('priestAdvancePaid').optional({ values: 'falsy' }).isFloat({ min: 0 }).toFloat()
+  body('priestAdvancePaid').optional().isFloat({ min: 0, max: 10000000 }).toFloat()
     .withMessage('Priest advance must be zero or more.'),
   body('clientAdvanceAmount').custom((val, { req }) => {
-    const total = parseFloat(req.body.totalEventCharge || 0);
-    const advance = parseFloat(val || 0);
+    if (val === undefined || req.body.totalEventCharge === undefined) return true;
+    const total = parseFloat(req.body.totalEventCharge);
+    const advance = parseFloat(val);
     if (total > 0 && advance > total) {
       throw new Error('Client advance amount cannot exceed total event charge.');
     }
     return true;
   }),
   body('priestAdvancePaid').custom((val, { req }) => {
-    const total = parseFloat(req.body.priestTotalPay || 0);
-    const advance = parseFloat(val || 0);
+    if (val === undefined || req.body.priestTotalPay === undefined) return true;
+    const total = parseFloat(req.body.priestTotalPay);
+    const advance = parseFloat(val);
     if (total > 0 && advance > total) {
       throw new Error('Priest advance paid cannot exceed priest total pay.');
     }

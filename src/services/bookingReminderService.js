@@ -3,6 +3,69 @@ const { pool } = require('../config/database');
 const notificationModel = require('../models/notificationModel');
 const outboxModel = require('../models/outboxModel');
 
+const DEFAULT_REMINDER_SETTINGS = Object.freeze({
+  days5: true,
+  hours1: true,
+  minutes10: true
+});
+
+/**
+ * Normalize persisted booking reminder_settings into canonical { days5, hours1, minutes10 }.
+ * Null, empty, or malformed values fall back cleanly to defaults without altering explicit false flags.
+ */
+const normalizeReminderSettings = (rawValue) => {
+  let parsed = rawValue;
+  if (typeof rawValue === 'string') {
+    const trimmed = rawValue.trim();
+    if (!trimmed) {
+      return { ...DEFAULT_REMINDER_SETTINGS };
+    }
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (_) {
+      return { ...DEFAULT_REMINDER_SETTINGS };
+    }
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ...DEFAULT_REMINDER_SETTINGS };
+  }
+
+  const days5Disabled =
+    parsed.days5 === false ||
+    parsed.days5Before === false ||
+    (parsed.days5 === undefined && parsed.days5Before === undefined && parsed.hours24 === false);
+
+  return {
+    days5: !days5Disabled,
+    hours1: parsed.hours1 !== false,
+    minutes10: parsed.minutes10 !== false && parsed.mins10 !== false
+  };
+};
+
+/**
+ * Parse a MySQL UTC DATETIME/TIMESTAMP string ('YYYY-MM-DD HH:MM:SS') or Date into UTC ms.
+ */
+const parseUtcSqlTimestampMs = (value) => {
+  if (!value) return NaN;
+  if (value instanceof Date) return value.getTime();
+  const str = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(str)) {
+    return Date.parse(`${str.replace(' ', 'T')}Z`);
+  }
+  return Date.parse(str);
+};
+
+/**
+ * Compute non-negative reminder processing delay in whole seconds relative to original scheduled_at (UTC).
+ */
+const calculateReminderDelaySeconds = (scheduledAt, processedAtMs = Date.now()) => {
+  const scheduledAtTime = parseUtcSqlTimestampMs(scheduledAt);
+  return Number.isFinite(scheduledAtTime)
+    ? Math.max(0, Math.round((processedAtMs - scheduledAtTime) / 1000))
+    : 0;
+};
+
 /**
  * Booking Reminder Service for Mandhiragiri Jothidam (Phase 4)
  * Manages 24-hour and 1-hour automated booking reminders, schedule versioning,
@@ -144,27 +207,12 @@ const scheduleBookingReminders = async (client, {
   const schedule = calculateReminderSchedule({ dateKey, startTime, now });
   const scheduledJobs = [];
 
-  // Parse reminderSettings if provided (can be object or JSON string)
-  let settings = reminderSettings || reminders;
-  if (typeof settings === 'string') {
-    try {
-      settings = JSON.parse(settings);
-    } catch (_) {
-      settings = null;
-    }
-  }
-
-  // Independent controls:
-  // - 5 Days Before (daily 5, 4, 3, 2, 1-day reminders)
-  // - 1 Hour Before
-  // - 10 Minutes Before
-  const days5Enabled = settings
-    ? (settings.days5 !== false && settings.days5Before !== false)
-    : true;
-  const hours1Enabled = settings ? settings.hours1 !== false : true;
-  const minutes10Enabled = settings
-    ? (settings.minutes10 !== false && settings.mins10 !== false)
-    : true;
+  // Normalize reminderSettings cleanly from object or JSON string
+  const {
+    days5: days5Enabled,
+    hours1: hours1Enabled,
+    minutes10: minutes10Enabled
+  } = normalizeReminderSettings(reminderSettings || reminders);
 
   // 1. Schedule 5 rolling daily reminders (5, 4, 3, 2, 1 days before)
   const dailyReminders = [
@@ -475,9 +523,8 @@ const processSingleReminderJob = async (job, { workerLeaseToken }) => {
     };
 
     // Log structured scheduler processing metrics
-    const scheduledAtTime = new Date(job.scheduled_at).getTime();
     const actualProcessTime = Date.now();
-    const delaySeconds = !isNaN(scheduledAtTime) ? Math.max(0, Math.round((actualProcessTime - scheduledAtTime) / 1000)) : 0;
+    const delaySeconds = calculateReminderDelaySeconds(job.scheduled_at, actualProcessTime);
     console.log(JSON.stringify({
       event: 'REMINDER_JOB_PROCESSED',
       schedulerExecutionId: workerLeaseToken,
@@ -777,6 +824,10 @@ const processReminderQueue = async ({
 };
 
 module.exports = {
+  DEFAULT_REMINDER_SETTINGS,
+  normalizeReminderSettings,
+  parseUtcSqlTimestampMs,
+  calculateReminderDelaySeconds,
   parseBookingStartDateTime,
   toSqlDateTime,
   calculateReminderSchedule,

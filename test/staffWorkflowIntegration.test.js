@@ -28,7 +28,7 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
   let testCompletedBookingId;
 
   // Helper to create test user
-  const createTestUser = async (suffix, roleId = 1) => {
+  const createTestUser = async (suffix, roleId = 2) => {
     const mobile = `982${String(Date.now()).slice(-4)}${suffix}`.slice(0, 15);
     const [res] = await pool.execute(
       `INSERT INTO users (role_id, mobile, password_hash, name, status)
@@ -37,9 +37,19 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
     );
     const userId = res.insertId;
     createdUserIds.push(userId);
-    const roleMap = { 1: 'SUPER_ADMIN', 2: 'ADMIN', 3: 'PRIEST', 4: 'ASSISTANT', 5: 'STAFF' };
+    const roleMap = { 1: 'STAFF', 2: 'SUPER_ADMIN', 3: 'ADMIN', 4: 'PRIEST', 5: 'ASSISTANT' };
     const token = generateAccessToken({ id: userId, role: roleMap[roleId] || 'STAFF' });
     return { id: userId, mobile, token };
+  };
+
+  const getIstDateStr = (daysOffset = 0) => {
+    const target = new Date(Date.now() + daysOffset * 86400000);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(target);
   };
 
   // Helper to create test staff
@@ -47,8 +57,8 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
     const staffCode = ('MJSTF' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)).toUpperCase().slice(0, 18);
     const phone = `982${String(Date.now()).slice(-4)}${Math.floor(Math.random() * 1000)}`.slice(0, 15);
     const [res] = await pool.execute(
-      `INSERT INTO staff (user_id, staff_id, name_english, name_tamil, staff_role, status, phone)
-       VALUES (?, ?, ?, 'டெஸ்ட் குருக்கள்', 'Priest', 'ACTIVE', ?);`,
+      `INSERT INTO staff (user_id, staff_id, name_english, name_tamil, staff_role, designation, status, phone)
+       VALUES (?, ?, ?, 'டெஸ்ட் குருக்கள்', 'Priest', 'Priest', 'ACTIVE', ?);`,
       [userId, staffCode, name, phone]
     );
     createdStaffIds.push(res.insertId);
@@ -62,18 +72,18 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
     baseUrl = `http://127.0.0.1:${server.address().port}/api/v1`;
 
     // 2. Create users
-    adminUser = await createTestUser('adm', 1); // SUPER_ADMIN
+    adminUser = await createTestUser('adm', 2); // SUPER_ADMIN
     adminToken = adminUser.token;
 
-    priest1User = await createTestUser('pr1', 5); // STAFF
+    priest1User = await createTestUser('pr1', 1); // STAFF
     priest1Staff = await createTestStaff(priest1User.id, 'Priest One');
     priest1Token = priest1User.token;
 
-    priest2User = await createTestUser('pr2', 5); // STAFF
+    priest2User = await createTestUser('pr2', 1); // STAFF
     priest2Staff = await createTestStaff(priest2User.id, 'Priest Two');
     priest2Token = priest2User.token;
 
-    customerUser = await createTestUser('cst', 5); // Customer (not in staff table)
+    customerUser = await createTestUser('cst', 1); // Customer (not in staff table)
     customerToken = customerUser.token;
   });
 
@@ -83,10 +93,20 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
       await new Promise((resolve) => server.close(resolve));
     }
 
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
     // Clean up created entities
     if (createdLeaveIds.length > 0) {
+      const lPh = createdLeaveIds.map(() => '?').join(',');
+      const lStr = createdLeaveIds.map(String);
+      await pool.execute(`DELETE FROM notification_device_deliveries WHERE job_id IN (SELECT id FROM notification_jobs WHERE entity_type = 'leave' AND entity_id IN (${lPh}));`, lStr);
+      await pool.execute(`DELETE FROM notification_web_push_deliveries WHERE job_id IN (SELECT id FROM notification_jobs WHERE entity_type = 'leave' AND entity_id IN (${lPh}));`, lStr);
+      await pool.execute(`DELETE FROM notification_jobs WHERE entity_type = 'leave' AND entity_id IN (${lPh});`, lStr);
+      await pool.execute(`DELETE FROM notification_outbox WHERE entity_type = 'leave' AND entity_id IN (${lPh});`, lStr);
+      await pool.execute(`DELETE FROM notification_recipients WHERE notification_id IN (SELECT id FROM notifications WHERE entity_type = 'leave' AND entity_id IN (${lPh}));`, lStr);
+      await pool.execute(`DELETE FROM notifications WHERE entity_type = 'leave' AND entity_id IN (${lPh});`, lStr);
       await pool.execute(
-        `DELETE FROM leave_requests WHERE id IN (${createdLeaveIds.map(() => '?').join(',')});`,
+        `DELETE FROM leave_requests WHERE id IN (${lPh});`,
         createdLeaveIds
       );
     }
@@ -124,7 +144,7 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
   // Requirement 1
   it('1. Admin creates a booking and assigns a Priest', async () => {
     const payload = {
-      dateKey: '2026-11-20',
+      dateKey: getIstDateStr(4),
       title: 'கணபதி ஹோமம்',
       clientName: 'சுரேஷ் குமார்',
       phone: '9840012345',
@@ -203,7 +223,7 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
   // Requirement 5
   it('5. Staff cannot create a booking (POST /api/v1/bookings returns 403)', async () => {
     const payload = {
-      dateKey: '2026-11-21',
+      dateKey: getIstDateStr(5),
       title: 'நவக்கிரக ஹோமம்',
       clientName: 'ராமு',
       phone: '9840054321',
@@ -263,11 +283,13 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
     const [cRes] = await pool.execute(
       `INSERT INTO bookings (
         booking_number, date_key, title, client_name, client_phone, location, venue_type,
+        category, category_label_tamil, time_slot,
         start_time, end_time, duration_minutes, priest_id, priest_name, status,
         total_event_charge, client_advance_amount, client_total_received, priest_total_pay,
         priest_advance_paid, completed_at, created_by, created_at
       ) VALUES (
         ?, '2026-11-10', 'நிறைவுற்ற பூஜை', 'ராதா', '9840011111', 'கோவில்', 'temple',
+        'temple', 'கோவில் பூஜை', '08:00 AM - 10:00 AM',
         '08:00:00', '10:00:00', 120, ?, 'Priest One', 'completed',
         3000, 3000, 3000, 1500, 1500, NOW(), ?, NOW()
       );`,
@@ -297,7 +319,7 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
 
   // Requirement 8
   it('8. Rescheduling updates assigned staff listing with new timing', async () => {
-    // Admin reschedules booking to 2026-11-25 11:00 AM
+    const reschedDate = getIstDateStr(7);
     const updateRes = await fetch(`${baseUrl}/bookings/${testBookingId}`, {
       method: 'PUT',
       headers: {
@@ -305,7 +327,7 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
         Authorization: `Bearer ${adminToken}`
       },
       body: JSON.stringify({
-        dateKey: '2026-11-25',
+        dateKey: reschedDate,
         startTime: '11:00 AM',
         durationMinutes: 90
       })
@@ -322,7 +344,7 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
     const bookings = body.data?.bookings || body.data;
     const found = bookings.find((b) => Number(b.id) === testBookingId);
     assert.ok(found);
-    assert.equal(found.dateKey, '2026-11-25');
+    assert.equal(found.dateKey, reschedDate);
     assert.equal(found.startTime, '11:00 AM');
   });
 
@@ -349,7 +371,8 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
 
   // Requirement 10
   it('10. Staff attendance is isolated to caller and self-attendance swipe works', async () => {
-    const todayStr = '2026-11-12';
+    const todayStr = getIstDateStr(0);
+    const [yearPart, monthPart] = todayStr.split('-');
     createdAttendanceKeys.push({ staffId: priest1Staff.id, dateKey: todayStr });
 
     // 10a. Submit self attendance
@@ -369,7 +392,7 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
     assert.equal(swipeRes.status, 200, `Self attendance swipe failed: ${JSON.stringify(swipeBody)}`);
 
     // 10b. Fetch own monthly attendance with valid year and month params
-    const monthlyRes = await fetch(`${baseUrl}/attendance/${priest1Staff.id}/monthly?year=2026&month=11`, {
+    const monthlyRes = await fetch(`${baseUrl}/attendance/${priest1Staff.id}/monthly?year=${Number(yearPart)}&month=${Number(monthPart)}`, {
       headers: { Authorization: `Bearer ${priest1Token}` }
     });
     const monthlyBody = await monthlyRes.json();
@@ -380,7 +403,7 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
     assert.equal(record.status, 'present');
 
     // 10c. Staff querying another staff member is rejected with 403 Forbidden
-    const otherRes = await fetch(`${baseUrl}/attendance/${priest2Staff.id}/monthly?year=2026&month=11`, {
+    const otherRes = await fetch(`${baseUrl}/attendance/${priest2Staff.id}/monthly?year=${Number(yearPart)}&month=${Number(monthPart)}`, {
       headers: { Authorization: `Bearer ${priest1Token}` }
     });
     assert.equal(otherRes.status, 403, 'Staff querying another staff member monthly attendance must return 403 Forbidden');
@@ -396,8 +419,8 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
         Authorization: `Bearer ${priest1Token}`
       },
       body: JSON.stringify({
-        startDate: '2026-11-28',
-        endDate: '2026-11-29',
+        startDate: getIstDateStr(10),
+        endDate: getIstDateStr(11),
         leaveType: 'Festival Leave',
         reason: 'Family temple visit'
       })
@@ -486,21 +509,24 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
   });
 
   // Requirement 13
-  it('13. Staff receives 24H/1H reminders according to existing timing rules', async () => {
+  it('13. Staff receives 1D/1H/10M reminders according to existing timing rules', async () => {
+    const remDateKey = getIstDateStr(3);
     const remBNum = `MJ-REMINDER-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     // Create a future booking 3 days ahead
     const [bRes] = await pool.execute(
       `INSERT INTO bookings (
         booking_number, date_key, title, client_name, client_phone, location, venue_type,
+        category, category_label_tamil, time_slot,
         start_time, end_time, duration_minutes, priest_id, priest_name, status,
         total_event_charge, client_advance_amount, client_total_received, priest_total_pay,
         priest_advance_paid, created_by, created_at
       ) VALUES (
-        ?, '2026-11-20', 'நினைவூட்டல் பூஜை', 'டெஸ்ட் பயனர்', '9999999999', 'கோவில்', 'temple',
+        ?, ?, 'நினைவூட்டல் பூஜை', 'டெஸ்ட் பயனர்', '9999999999', 'கோவில்', 'temple',
+        'temple', 'கோவில் பூஜை', '10:00 AM - 11:00 AM',
         '10:00:00', '11:00:00', 60, ?, 'Priest One', 'confirmed',
         1000, 500, 500, 500, 250, ?, NOW()
       );`,
-      [remBNum, priest1Staff.staffCode, adminUser.id]
+      [remBNum, remDateKey, priest1Staff.staffCode, adminUser.id]
     );
     const remBookingId = bRes.insertId;
     createdBookingIds.push(remBookingId);
@@ -514,11 +540,10 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
     // Schedule reminders using existing reminder service
     await scheduleBookingReminders(pool, {
       bookingId: remBookingId,
-      dateKey: '2026-11-20',
+      dateKey: remDateKey,
       startTime: '10:00:00',
       scheduleVersion: 1,
-      placeholderUserId: adminUser.id,
-      now: new Date('2026-11-17T09:00:00Z')
+      placeholderUserId: adminUser.id
     });
 
     // Make the 1H reminder job due immediately for testing
@@ -546,7 +571,7 @@ describe('Staff Flow Complete Integration Test Suite (17 Requirements)', () => {
     );
     assert.ok(remRows.length > 0, 'Priest 1 must receive reminder notification for upcoming booking');
     assert.ok(
-      remRows.some((r) => r.event_type === 'BOOKING_REMINDER' || r.event_type === 'BOOKING_1H_REMINDER' || r.event_type === 'BOOKING_24H_REMINDER')
+      remRows.some((r) => r.event_type === 'BOOKING_REMINDER' || r.event_type === 'BOOKING_1H_REMINDER' || r.event_type === 'BOOKING_1D_REMINDER')
     );
   });
 

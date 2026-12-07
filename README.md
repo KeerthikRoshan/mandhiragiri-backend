@@ -605,3 +605,21 @@ When adding a new feature (e.g., Bookings):
 - **No Client-Supplied Role Trust**: Mobile apps cannot dictate user roles or permissions; all authorization is strictly derived from MySQL via the JWT payload and DB lookup.
 - **Security Headers & Sanitization**: Enforced via `helmet`, CORS restriction, and strict request body size caps (`100kb`).
 - **Rate Limiting**: Mitigates brute-force attacks on the login endpoint.
+
+---
+
+## 9. Hostinger Production Deployment Checklist (PWA + Cron + Web Push)
+
+1. **CORS & Cookies (`NODE_ENV=production`):**
+   - Set `CORS_ORIGIN=https://mandhragiri.pixelplot.in,https://app.mandhragiri.pixelplot.in` (never combine wildcard `*` with `credentials: true`).
+   - Ensure `COOKIE_SECURE=true` and Express `trust proxy` remain enabled behind Hostinger HTTPS reverse proxy so `mj_refresh_token` cookies carry `HttpOnly; Secure; SameSite=Lax`.
+2. **Browser Web Push (VAPID):**
+   - Generate keys once (`npx web-push generate-vapid-keys`) and set `VAPID_SUBJECT=mailto:admin@mandhragiri.pixelplot.in`, `VAPID_PUBLIC_KEY`, and `VAPID_PRIVATE_KEY` in Hostinger environment variables.
+   - `VAPID_PRIVATE_KEY` stays strictly server-side; only `VAPID_PUBLIC_KEY` is served via `GET /api/v1/web-push/vapid-public-key`.
+3. **Reminder & Notification Cron Runner:**
+   - In production (`NODE_ENV=production` without `ENABLE_DEV_CRON=true`), `server.js` disables internal `setInterval` timers to avoid duplicate workers across passenger/cluster restarts.
+   - Configure a Hostinger OS Cron Job running every minute:
+     ```cron
+     * * * * * cd /home/<user>/mandhiragiri-backend && /usr/bin/node scripts/cronRunner.js >> storage/cron.log 2>&1
+     ```
+   - `cronRunner.js` acquires a MariaDB `GET_LOCK('mandhiragiri_cron_lock', 0)` advisory lock so overlapping runs skip cleanly, processes `5D/4D/3D/2D/1D/1H/10M` reminders in `Asia/Kolkata` -> UTC, drains `notification_outbox`, and dispatches both Android FCM (`user_devices`) and Browser Web Push (`web_push_subscriptions`) under a single `PUSH_DELIVERY` job.

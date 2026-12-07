@@ -34,13 +34,23 @@ describe('Stage 4: Business Integrations & End-to-End Automation Tests', () => {
     return res.insertId;
   };
 
+  const getFutureDateStr = (daysAhead = 5) => {
+    const target = new Date(Date.now() + daysAhead * 86400000);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(target);
+  };
+
   // Helper to create test staff
   const createTestStaff = async (userId, name = 'Test Priest') => {
     const staffCode = ('S' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7)).toUpperCase().slice(0, 18);
     const phone = `984${String(Date.now()).slice(-4)}${Math.floor(Math.random() * 1000)}`.slice(0, 15);
     const [res] = await pool.execute(
-      `INSERT INTO staff (user_id, staff_id, name_english, name_tamil, staff_role, status, phone)
-       VALUES (?, ?, ?, 'டெஸ்ட் புரோகிதர்', 'Priest', 'ACTIVE', ?);`,
+      `INSERT INTO staff (user_id, staff_id, name_english, name_tamil, staff_role, designation, status, phone)
+       VALUES (?, ?, ?, 'டெஸ்ட் புரோகிதர்', 'Priest', 'Priest', 'ACTIVE', ?);`,
       [userId, staffCode, name, phone]
     );
     createdStaffIds.push(res.insertId);
@@ -48,16 +58,16 @@ describe('Stage 4: Business Integrations & End-to-End Automation Tests', () => {
   };
 
   before(async () => {
-    // 1. Resolve or create an Admin user (role_id = 1, SUPER_ADMIN)
-    adminUserId = await createTestUser('adm1', 1);
+    // 1. Resolve or create an Admin user (role_id = 2, SUPER_ADMIN)
+    adminUserId = await createTestUser('adm1', 2);
 
-    // 2. Resolve or create a Staff/Priest user (role_id = 5, STAFF)
-    priestUserId = await createTestUser('pri1', 5);
+    // 2. Resolve or create a Staff/Priest user (role_id = 1, STAFF)
+    priestUserId = await createTestUser('pri1', 1);
     const staffRecord = await createTestStaff(priestUserId, 'Archagar Raman');
     priestStaffId = staffRecord.id;
 
-    // 3. Resolve or create a Customer user (role_id = 5, not a staff member, not an admin)
-    customerUserId = await createTestUser('cst1', 5);
+    // 3. Resolve or create a Customer user (role_id = 1, not a staff member, not an admin)
+    customerUserId = await createTestUser('cst1', 1);
   });
 
   after(async () => {
@@ -141,16 +151,16 @@ describe('Stage 4: Business Integrations & End-to-End Automation Tests', () => {
       assert.equal(bookingRows[0].schedule_version, 1);
       assert.equal(bookingRows[0].status, 'confirmed');
 
-      // 2. Verify reminder jobs were scheduled in notification_jobs (24H, 1H, and 5M)
+      // 2. Verify reminder jobs were scheduled in notification_jobs (3D, 2D, 1D, 1H, and 10M)
       const [reminderJobs] = await pool.execute(
         `SELECT job_type, schedule_version, status FROM notification_jobs
          WHERE entity_type = 'booking' AND entity_id = ? ORDER BY job_type ASC;`,
         [String(bookingId)]
       );
-      assert.equal(reminderJobs.length, 3);
-      assert.ok(reminderJobs.some(r => r.job_type === 'BOOKING_24H_REMINDER' && r.status === 'PENDING'));
+      assert.ok(reminderJobs.length >= 4, `Expected >= 4 reminder jobs for +3 days booking, got ${reminderJobs.length}`);
+      assert.ok(reminderJobs.some(r => r.job_type === 'BOOKING_1D_REMINDER' && r.status === 'PENDING'));
       assert.ok(reminderJobs.some(r => r.job_type === 'BOOKING_1H_REMINDER' && r.status === 'PENDING'));
-      assert.ok(reminderJobs.some(r => r.job_type === 'BOOKING_5M_REMINDER' && r.status === 'PENDING'));
+      assert.ok(reminderJobs.some(r => r.job_type === 'BOOKING_10M_REMINDER' && r.status === 'PENDING'));
 
       // 3. Verify BOOKING_CREATED event in notification_outbox
       const [outboxRows] = await pool.execute(
@@ -596,8 +606,8 @@ describe('Stage 4: Business Integrations & End-to-End Automation Tests', () => {
     it('creates leave request with decision_version 0, emits LEAVE_REQUESTED to Admins', async () => {
       const leaveRes = await projectModel.createLeaveRequest({
         staffId: priestStaffId,
-        startDate: '2026-12-01',
-        endDate: '2026-12-03',
+        startDate: getFutureDateStr(10),
+        endDate: getFutureDateStr(11),
         leaveType: 'CASUAL',
         reason: 'Family temple visit'
       });
@@ -631,8 +641,8 @@ describe('Stage 4: Business Integrations & End-to-End Automation Tests', () => {
     it('decideLeaveRequest atomically increments decision_version, emits LEAVE_APPROVED, and rejects concurrent decision', async () => {
       const leaveRes = await projectModel.createLeaveRequest({
         staffId: priestStaffId,
-        startDate: '2026-12-10',
-        endDate: '2026-12-11',
+        startDate: getFutureDateStr(14),
+        endDate: getFutureDateStr(15),
         leaveType: 'MEDICAL',
         reason: 'Health checkup'
       });

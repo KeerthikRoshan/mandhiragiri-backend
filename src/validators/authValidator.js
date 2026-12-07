@@ -1,5 +1,6 @@
 const { body, validationResult } = require('express-validator');
 const { sendError } = require('../utils/response');
+const { isCookieAuthMode, getRefreshTokenCookie } = require('../utils/authCookie');
 
 /**
  * Middleware to evaluate express-validator results with bilingual error formatting
@@ -67,10 +68,11 @@ const loginRules = [
 ];
 
 /**
- * Validation rules for token refresh
+ * Validation rules for token refresh (Android requires JSON refreshToken; browser cookie mode uses HttpOnly cookie)
  */
 const refreshRules = [
   body('refreshToken')
+    .if((_, { req }) => !isCookieAuthMode(req) && !getRefreshTokenCookie(req))
     .trim()
     .notEmpty()
     .withMessage('Refresh token is required.')

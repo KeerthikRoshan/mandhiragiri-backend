@@ -103,10 +103,11 @@ const createBooking = async (booking, conn = null) => {
         alternate_phone, location, venue_type, address, area, pincode,
         category, category_label_tamil, start_time, end_time, duration_minutes,
         time_slot, priest_id, priest_name, priest_phone, samagri_by, notes,
+        reminder_settings,
         total_event_charge, client_advance_amount, client_total_received,
         client_payment_status, priest_total_pay, priest_advance_paid,
         priest_payment_status, created_by, status, schedule_version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1);
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1);
     `;
 
     const clientTotal = Number(booking.totalEventCharge || 0);
@@ -116,6 +117,11 @@ const createBooking = async (booking, conn = null) => {
     const priestTotal = Number(booking.priestTotalPay || 0);
     const priestPaid = Number(booking.priestAdvancePaid || 0);
     const priestStatus = priestPaid >= priestTotal && priestTotal > 0 ? 'paid' : (priestPaid > 0 ? 'partial' : 'pending');
+
+    const rawReminderSettings = booking.reminderSettings !== undefined ? booking.reminderSettings : booking.reminders;
+    const reminderSettingsJson = rawReminderSettings !== undefined && rawReminderSettings !== null
+      ? JSON.stringify(bookingReminderService.normalizeReminderSettings(rawReminderSettings))
+      : null;
 
     const values = [
       booking.bookingNumber,
@@ -141,6 +147,7 @@ const createBooking = async (booking, conn = null) => {
       booking.priestPhone || null,
       booking.samagriBy || 'customer',
       booking.notes || null,
+      reminderSettingsJson,
       clientTotal,
       Number(booking.clientAdvanceAmount || 0),
       clientRecv,
@@ -265,6 +272,7 @@ const getBookingById = async (id, connection = null) => {
       b.priest_phone,
       b.samagri_by,
       b.notes,
+      b.reminder_settings,
       b.status,
       b.total_event_charge,
       b.client_advance_amount,
@@ -445,6 +453,7 @@ const listBookings = async (filters = {}) => {
       b.priest_phone,
       b.samagri_by,
       b.notes,
+      b.reminder_settings,
       b.status,
       b.total_event_charge,
       b.client_advance_amount,
@@ -549,6 +558,15 @@ const updateBooking = async (id, updateData, conn = null) => {
     const priestPaid = updateData.priestAdvancePaid !== undefined ? Number(updateData.priestAdvancePaid) : Number(current.priest_advance_paid);
     const priestStatus = priestPaid >= priestTotal && priestTotal > 0 ? 'paid' : (priestPaid > 0 ? 'partial' : 'pending');
 
+    const rawUpdatedReminderSettings = updateData.reminderSettings !== undefined
+      ? updateData.reminderSettings
+      : updateData.reminders;
+    const reminderSettingsVal = rawUpdatedReminderSettings !== undefined
+      ? (rawUpdatedReminderSettings === null
+        ? null
+        : JSON.stringify(bookingReminderService.normalizeReminderSettings(rawUpdatedReminderSettings)))
+      : current.reminder_settings;
+
     const query = `
       UPDATE bookings SET
         title = COALESCE(?, title),
@@ -573,6 +591,7 @@ const updateBooking = async (id, updateData, conn = null) => {
         priest_phone = COALESCE(?, priest_phone),
         samagri_by = COALESCE(?, samagri_by),
         notes = ?,
+        reminder_settings = ?,
         status = COALESCE(?, status),
         client_advance_amount = COALESCE(?, client_advance_amount),
         total_event_charge = ?,
@@ -612,6 +631,7 @@ const updateBooking = async (id, updateData, conn = null) => {
       updateData.priestPhone ?? null,
       updateData.samagriBy ?? null,
       updateData.notes !== undefined ? updateData.notes : current.notes,
+      reminderSettingsVal,
       updateData.status ?? null,
       clientAdvance,
       clientTotal,
@@ -666,7 +686,7 @@ const updateBooking = async (id, updateData, conn = null) => {
         dateKey: newDateKeyStr,
         startTime: newStartTime24,
         scheduleVersion: newScheduleVersion,
-        reminderSettings: updateData.reminderSettings || updateData.reminders
+        reminderSettings: rawUpdatedReminderSettings !== undefined ? rawUpdatedReminderSettings : current.reminder_settings
       });
 
       // 3. Insert BOOKING_RESCHEDULED outbox event only when timing actually changed

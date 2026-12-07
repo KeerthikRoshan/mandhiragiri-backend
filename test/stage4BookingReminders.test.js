@@ -26,9 +26,19 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
     return res.insertId;
   };
 
+  const getFutureDateStr = (daysAhead = 5) => {
+    const target = new Date(Date.now() + daysAhead * 86400000);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(target);
+  };
+
   // Helper to create test booking
   const createTestBooking = async ({
-    dateKey = '2026-11-20',
+    dateKey = getFutureDateStr(6),
     startTime = '10:00:00',
     scheduleVersion = 1,
     status = 'confirmed',
@@ -39,13 +49,15 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
     const effectivePriestId = priestId ? String(priestId) : (testStaffId || 'STAFF-DEFAULT');
     const [res] = await pool.execute(
       `INSERT INTO bookings (
-        booking_number, date_key, title, client_name, client_phone,
+        booking_number, date_key, title, client_name, client_phone, location,
+        category, category_label_tamil, time_slot,
         start_time, end_time, duration_minutes, schedule_version,
-        priest_id, status, is_deleted, created_at
+        priest_id, priest_name, status, is_deleted, created_at
       ) VALUES (
-        ?, ?, 'Test Pooja Event', 'Test Customer', '919876543210',
+        ?, ?, 'Test Pooja Event', 'Test Customer', '919876543210', 'Mandhiragiri Temple',
+        'temple', 'கோவில் பூஜை', '10:00 AM - 11:00 AM',
         ?, '11:00:00', 60, ?,
-        ?, ?, ?, NOW()
+        ?, 'Test Priest', ?, ?, NOW()
       );`,
       [bookingNumber, dateKey, startTime, scheduleVersion, effectivePriestId, status, isDeleted]
     );
@@ -69,9 +81,9 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
     // Insert staff record linked to testStaffUserId
     await pool.execute(
       `INSERT INTO staff (
-        staff_id, user_id, name_english, name_tamil, staff_role, phone, status, created_at
+        staff_id, user_id, name_english, name_tamil, staff_role, designation, phone, status, created_at
       ) VALUES (
-        ?, ?, 'Test Priest', 'சோதனை குருக்கள்', 'Priest', '9876500001', 'Active', NOW()
+        ?, ?, 'Test Priest', 'சோதனை குருக்கள்', 'Priest', 'Priest', '9876500001', 'Active', NOW()
       );`,
       [testStaffId, testStaffUserId]
     );
@@ -124,41 +136,45 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
   });
 
   // 1. Timing Boundaries & Schedule Calculation
-  it('1. Timing boundaries: schedules both reminders 3 days ahead, skips 24h within 12h, skips both within 30m', () => {
-    const fixedNow = new Date('2026-11-17T10:00:00Z');
+  it('1. Timing boundaries: schedules 5D..1D/1H/10M reminders ahead, skips daily within 12h, skips both within 5m', () => {
+    const fixedNow = new Date('2026-12-10T10:00:00Z');
 
-    // Scenario A: Event 3 days in future (2026-11-20 10:00:00)
+    // Scenario A: Event 6 days in future (2026-12-16 10:00:00 IST)
     const scheduleA = bookingReminderService.calculateReminderSchedule({
-      dateKey: '2026-11-20',
+      dateKey: '2026-12-16',
       startTime: '10:00:00',
       now: fixedNow
     });
-    assert.equal(scheduleA.shouldSchedule24h, true, '24H reminder must be scheduled 3 days ahead');
-    assert.equal(scheduleA.shouldSchedule1h, true, '1H reminder must be scheduled 3 days ahead');
+    assert.equal(scheduleA.shouldSchedule5d, true, '5D reminder must be scheduled 6 days ahead');
+    assert.equal(scheduleA.shouldSchedule1d, true, '1D reminder must be scheduled 6 days ahead');
+    assert.equal(scheduleA.shouldSchedule1h, true, '1H reminder must be scheduled 6 days ahead');
+    assert.equal(scheduleA.shouldSchedule10m, true, '10M reminder must be scheduled 6 days ahead');
 
-    // Scenario B: Event 12 hours in future (2026-11-17 22:00:00)
+    // Scenario B: Event ~12 hours in future (2026-12-11 04:00:00 IST -> 2026-12-10 22:30Z)
     const scheduleB = bookingReminderService.calculateReminderSchedule({
-      dateKey: '2026-11-17',
-      startTime: '22:00:00',
+      dateKey: '2026-12-11',
+      startTime: '04:00:00',
       now: fixedNow
     });
-    assert.equal(scheduleB.shouldSchedule24h, false, '24H reminder must be skipped when event is 12h away');
-    assert.equal(scheduleB.shouldSchedule1h, true, '1H reminder must be scheduled when event is 12h away');
+    assert.equal(scheduleB.shouldSchedule1d, false, '1D reminder must be skipped when event is ~12h away');
+    assert.equal(scheduleB.shouldSchedule1h, true, '1H reminder must be scheduled when event is ~12h away');
+    assert.equal(scheduleB.shouldSchedule10m, true, '10M reminder must be scheduled when event is ~12h away');
 
-    // Scenario C: Event 30 minutes in future (2026-11-17 10:30:00)
+    // Scenario C: Event 5 minutes in future (2026-12-10 15:35:00 IST -> 10:05Z)
     const scheduleC = bookingReminderService.calculateReminderSchedule({
-      dateKey: '2026-11-17',
-      startTime: '10:30:00',
+      dateKey: '2026-12-10',
+      startTime: '15:35:00',
       now: fixedNow
     });
-    assert.equal(scheduleC.shouldSchedule24h, false, '24H reminder must be skipped 30m ahead');
-    assert.equal(scheduleC.shouldSchedule1h, false, '1H reminder must be skipped 30m ahead');
+    assert.equal(scheduleC.shouldSchedule1d, false, '1D reminder must be skipped 5m ahead');
+    assert.equal(scheduleC.shouldSchedule1h, false, '1H reminder must be skipped 5m ahead');
+    assert.equal(scheduleC.shouldSchedule10m, false, '10M reminder must be skipped 5m ahead');
   });
 
   // 2. Idempotent Reminder Scheduling
   it('2. Idempotent scheduling: repeated calls do not create duplicate reminder jobs', async () => {
     const booking = await createTestBooking();
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
+    const fixedNow = new Date();
 
     const firstRun = await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
@@ -168,7 +184,7 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       placeholderUserId: 1,
       now: fixedNow
     });
-    assert.equal(firstRun.length, 3, 'Must schedule 3 reminder jobs (24H, 1H, 5M)');
+    assert.equal(firstRun.length, 7, 'Must schedule 7 reminder jobs (5D..1D, 1H, 10M)');
 
     // Re-run scheduling with identical parameters
     const secondRun = await bookingReminderService.scheduleBookingReminders(pool, {
@@ -179,34 +195,35 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       placeholderUserId: 1,
       now: fixedNow
     });
-    assert.equal(secondRun.length, 3);
+    assert.equal(secondRun.length, 7);
 
-    // Verify database row count: exactly 3 jobs exist
+    // Verify database row count: exactly 7 jobs exist
     const [rows] = await pool.execute(
       `SELECT COUNT(*) AS total FROM notification_jobs 
-       WHERE entity_type = 'booking' AND entity_id = ? AND job_type IN ('BOOKING_24H_REMINDER', 'BOOKING_1H_REMINDER', 'BOOKING_5M_REMINDER');`,
+       WHERE entity_type = 'booking' AND entity_id = ? AND job_type IN (
+         'BOOKING_5D_REMINDER', 'BOOKING_4D_REMINDER', 'BOOKING_3D_REMINDER',
+         'BOOKING_2D_REMINDER', 'BOOKING_1D_REMINDER', 'BOOKING_1H_REMINDER', 'BOOKING_10M_REMINDER'
+       );`,
       [String(booking.id)]
     );
-    assert.equal(Number(rows[0].total), 3, 'Zero duplicate reminder jobs created');
+    assert.equal(Number(rows[0].total), 7, 'Zero duplicate reminder jobs created');
   });
 
   // 3. Fresh Authoritative In-Transaction Re-read & Outbox Handoff
   it('3. Authoritative re-read: executes reminder, resolves recipients, and inserts outbox event', async () => {
     const booking = await createTestBooking({ priestId: testStaffId });
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: booking.scheduleVersion,
-      now: fixedNow
+      scheduleVersion: booking.scheduleVersion
     });
 
     // Make reminder eligible immediately by setting scheduled_at in past
     await pool.execute(
       `UPDATE notification_jobs SET scheduled_at = NOW() - INTERVAL 1 MINUTE
-       WHERE entity_id = ? AND job_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_id = ? AND job_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
 
@@ -215,7 +232,7 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       workerLeaseToken: workerToken,
       batchSize: 5
     });
-    const target = claimed.find((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_24H_REMINDER');
+    const target = claimed.find((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_1D_REMINDER');
     assert.ok(target, 'Target reminder job must be claimed');
 
     const outcome = await bookingReminderService.processSingleReminderJob(target, {
@@ -234,7 +251,7 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
     const outboxEvent = await outboxModel.findOutboxEventByKey(outcome.outboxEventKey);
     assert.ok(outboxEvent, 'Outbox event must exist');
     assert.equal(outboxEvent.status, 'PENDING');
-    assert.equal(outboxEvent.event_type, 'BOOKING_24H_REMINDER');
+    assert.equal(outboxEvent.event_type, 'BOOKING_1D_REMINDER');
 
     const payload = JSON.parse(outboxEvent.payload);
     assert.equal(payload.bookingId, booking.id);
@@ -245,16 +262,13 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
 
   // 4. Stale Reminder Invalidation via schedule_version (Rescheduling)
   it('4. Stale schedule_version invalidation: cancels reminder when booking was rescheduled', async () => {
-    // Booking initially at schedule_version = 1
     const booking = await createTestBooking({ scheduleVersion: 1 });
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     // Simulate booking reschedule: bookings.schedule_version becomes 2
@@ -263,7 +277,7 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
     // Force job eligible for processing
     await pool.execute(
       `UPDATE notification_jobs SET scheduled_at = NOW() - INTERVAL 1 MINUTE
-       WHERE entity_id = ? AND job_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_id = ? AND job_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
 
@@ -272,7 +286,7 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       workerLeaseToken: workerToken,
       batchSize: 5
     });
-    const target = claimed.find((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_24H_REMINDER');
+    const target = claimed.find((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_1D_REMINDER');
     assert.ok(target);
 
     // Process: worker re-reads live booking, detects version mismatch (1 !== 2)
@@ -289,7 +303,7 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
     assert.ok(jobRows[0].last_error.includes('schedule_version'));
 
     // Assert zero outbox events were inserted
-    const staleOutboxKey = `outbox_booking_24h_reminder_b${booking.id}_v1`;
+    const staleOutboxKey = `outbox_booking_1d_reminder_b${booking.id}_v1`;
     const outboxRow = await outboxModel.findOutboxEventByKey(staleOutboxKey);
     assert.equal(outboxRow, null, 'No outbox event must be created for stale reminder');
   });
@@ -297,14 +311,12 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
   // 5. Cancelled Booking Invalidation
   it('5. Cancelled booking: marks reminder job CANCELLED without outbox dispatch', async () => {
     const booking = await createTestBooking({ status: 'cancelled' });
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     await pool.execute(
@@ -328,25 +340,23 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
   // 6. Completed Booking Invalidation
   it('6. Completed booking: marks reminder job CANCELLED without outbox dispatch', async () => {
     const booking = await createTestBooking({ status: 'completed' });
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     await pool.execute(
       `UPDATE notification_jobs SET scheduled_at = NOW() - INTERVAL 1 MINUTE
-       WHERE entity_id = ? AND job_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_id = ? AND job_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
 
     const workerToken = crypto.randomUUID();
     const claimed = await bookingReminderService.claimReminderJobsBatch({ workerLeaseToken: workerToken, batchSize: 5 });
-    const target = claimed.find((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_24H_REMINDER');
+    const target = claimed.find((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_1D_REMINDER');
 
     const outcome = await bookingReminderService.processSingleReminderJob(target, { workerLeaseToken: workerToken });
     assert.equal(outcome.status, 'CANCELLED');
@@ -356,14 +366,12 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
   // 7. Soft-Deleted Booking Invalidation
   it('7. Soft-deleted booking: marks reminder job CANCELLED without outbox dispatch', async () => {
     const booking = await createTestBooking({ isDeleted: 1 });
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     await pool.execute(
@@ -383,27 +391,27 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
 
   // 8. Confirmed Recipient Resolution (All active Admins/Super Admins + Priest; Inactive/Deleted excluded; Customers NEVER Notified)
   it('8. Recipient resolution: all active Admins/Super Admins and assigned Priest receive reminders; Inactive & Customers NEVER do', async () => {
-    // 1. Create active Super Admin (role_id = 1)
-    const activeSuperAdminId = await createTestUser('sa1', 1);
+    // 1. Create active Super Admin (role_id = 2 -> SUPER_ADMIN)
+    const activeSuperAdminId = await createTestUser('sa1', 2);
 
-    // 2. Create active regular Admin (role_id = 2)
-    const activeAdminId = await createTestUser('ad2', 2);
+    // 2. Create active regular Admin (role_id = 3 -> ADMIN)
+    const activeAdminId = await createTestUser('ad2', 3);
 
-    // 3. Create inactive Admin (role_id = 2, status = 'INACTIVE')
+    // 3. Create inactive Admin (role_id = 3 -> ADMIN, status = 'INACTIVE')
     const inactiveMobile = `994${String(Date.now()).slice(-4)}inact`.slice(0, 15);
     const [inactRes] = await pool.execute(
       `INSERT INTO users (role_id, mobile, password_hash, name, status)
-       VALUES (2, ?, 'test_hash', 'Inactive Admin', 'INACTIVE');`,
+       VALUES (3, ?, 'test_hash', 'Inactive Admin', 'INACTIVE');`,
       [inactiveMobile]
     );
     const inactiveAdminId = inactRes.insertId;
     createdUserIds.push(inactiveAdminId);
 
-    // 4. Create deleted Admin (role_id = 1, status = 'DELETED')
+    // 4. Create deleted Admin (role_id = 2 -> SUPER_ADMIN, status = 'DELETED')
     const deletedMobile = `994${String(Date.now()).slice(-4)}del`.slice(0, 15);
     const [delRes] = await pool.execute(
       `INSERT INTO users (role_id, mobile, password_hash, name, status)
-       VALUES (1, ?, 'test_hash', 'Deleted Admin', 'DELETED');`,
+       VALUES (2, ?, 'test_hash', 'Deleted Admin', 'DELETED');`,
       [deletedMobile]
     );
     const deletedAdminId = delRes.insertId;
@@ -414,8 +422,8 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
     const recipients = await bookingReminderService.resolveReminderRecipients(booking);
 
     // Both active Super Admin and active regular Admin MUST be included
-    assert.ok(recipients.includes(activeSuperAdminId), 'Active Super Admin (role 1) must be included');
-    assert.ok(recipients.includes(activeAdminId), 'Active Admin (role 2) must be included');
+    assert.ok(recipients.includes(activeSuperAdminId), 'Active Super Admin (role 2) must be included');
+    assert.ok(recipients.includes(activeAdminId), 'Active Admin (role 3) must be included');
 
     // Inactive and deleted administrators must NOT be included
     assert.equal(recipients.includes(inactiveAdminId), false, 'Inactive admin must not receive reminders');
@@ -432,19 +440,17 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
   // 9. Duplicate Worker Concurrency on Reminders
   it('9. Concurrency: two concurrent workers never claim the same reminder job', async () => {
     const booking = await createTestBooking();
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     await pool.execute(
       `UPDATE notification_jobs SET scheduled_at = NOW() - INTERVAL 1 MINUTE
-       WHERE entity_id = ? AND job_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_id = ? AND job_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
 
@@ -457,8 +463,8 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       bookingReminderService.claimReminderJobsBatch({ workerLeaseToken: workerToken2, batchSize: 10 })
     ]);
 
-    const claimed1 = batch1.some((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_24H_REMINDER');
-    const claimed2 = batch2.some((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_24H_REMINDER');
+    const claimed1 = batch1.some((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_1D_REMINDER');
+    const claimed2 = batch2.some((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_1D_REMINDER');
 
     assert.equal(claimed1 && claimed2, false, 'Both workers must never claim the same reminder');
     assert.ok(claimed1 || claimed2, 'At least one worker must claim the reminder');
@@ -467,14 +473,12 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
   // 10. Worker Crash & Expired Lease Recovery
   it('10. Crash recovery: re-claims reminder job whose worker lease expired', async () => {
     const booking = await createTestBooking();
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     // Simulate crashed worker: job left in PROCESSING with expired lease
@@ -499,12 +503,12 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
 
   // 11. Durable Outbox Handoff to Downstream Notifications & Push Jobs
   it('11. Outbox handoff: creates canonical notification, recipients, and PUSH_DELIVERY jobs', async () => {
-    const outboxKey = `outbox_booking_24h_reminder_${testPrefix}_handoff`;
+    const outboxKey = `outbox_booking_1d_reminder_${testPrefix}_handoff`;
     const payload = {
       bookingId: 9999,
       bookingNumber: 'BK-9999',
       title: 'Handoff Test Event',
-      dateKey: '2026-11-25',
+      dateKey: getFutureDateStr(2),
       timeSlot: '10:00 AM - 11:00 AM',
       scheduleVersion: 1,
       recipientUserIds: [1, testStaffUserId]
@@ -515,7 +519,7 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       `INSERT INTO notification_outbox (
         event_type, entity_type, entity_id, event_key, payload, status, created_at
       ) VALUES (
-        'BOOKING_24H_REMINDER', 'booking', '9999', ?, ?, 'PROCESSING', NOW()
+        'BOOKING_1D_REMINDER', 'booking', '9999', ?, ?, 'PROCESSING', NOW()
       );`,
       [outboxKey, JSON.stringify(payload)]
     );
@@ -532,7 +536,7 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
 
     const outboxEvent = {
       id: outboxId,
-      event_type: 'BOOKING_24H_REMINDER',
+      event_type: 'BOOKING_1D_REMINDER',
       entity_type: 'booking',
       entity_id: '9999',
       event_key: outboxKey,
@@ -554,8 +558,8 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
 
     // Verify canonical notification was created
     const [notifRows] = await pool.execute('SELECT title_en, title_ta FROM notifications WHERE id = ?;', [outcome.notificationId]);
-    assert.equal(notifRows[0].title_en, 'Booking Reminder (24 Hours)');
-    assert.equal(notifRows[0].title_ta, 'முன்பதிவு நினைவூட்டல் (24 மணி நேரம்)');
+    assert.equal(notifRows[0].title_en, 'Booking Reminder (Tomorrow)');
+    assert.equal(notifRows[0].title_ta, 'முன்பதிவு நினைவூட்டல் (நாளை)');
 
     // Verify PUSH_DELIVERY jobs were queued for both recipients
     const [pushRows] = await pool.execute(
@@ -641,21 +645,19 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
   // 13. cancelBookingReminders API helper
   it('13. cancelBookingReminders: cancels all pending reminder jobs for booking', async () => {
     const booking = await createTestBooking();
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     const cancelledCount = await bookingReminderService.cancelBookingReminders(pool, {
       bookingId: booking.id,
       reason: 'User requested cancellation'
     });
-    assert.equal(cancelledCount, 3, 'All 24H, 1H, and 5M jobs must be cancelled');
+    assert.equal(cancelledCount, 7, 'All 5D..1D, 1H, and 10M jobs must be cancelled');
 
     const [rows] = await pool.execute('SELECT status, last_error FROM notification_jobs WHERE entity_id = ?;', [String(booking.id)]);
     rows.forEach((r) => {
@@ -672,7 +674,7 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
         job_type, notification_id, recipient_user_id, entity_type, entity_id,
         schedule_version, scheduled_at, status, lease_token, lease_expires_at, attempts, idempotency_key, created_at
       ) VALUES (
-        'BOOKING_24H_REMINDER', NULL, 1, 'booking', ?,
+        'BOOKING_1D_REMINDER', NULL, 1, 'booking', ?,
         1, NOW(), 'PROCESSING', 'stale_worker', NOW() - INTERVAL 10 MINUTE, 3, ?, NOW()
       );`,
       [String(booking.id), `rem_swept_${testPrefix}`]
@@ -689,20 +691,18 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
   // 15. Repeated scheduling after COMPLETED
   it('15. Repeated scheduling after COMPLETED: reminder job remains COMPLETED and is never reactivated to PENDING', async () => {
     const booking = await createTestBooking();
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     // Mark job as COMPLETED
     await pool.execute(
       `UPDATE notification_jobs SET status = 'COMPLETED', processed_at = NOW()
-       WHERE entity_id = ? AND job_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_id = ? AND job_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
 
@@ -711,14 +711,13 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     // Assert status is STILL COMPLETED, NOT PENDING
     const [rows] = await pool.execute(
       `SELECT status, processed_at FROM notification_jobs 
-       WHERE entity_id = ? AND job_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_id = ? AND job_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
     assert.equal(rows[0].status, 'COMPLETED');
@@ -728,20 +727,18 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
   // 16. Repeated scheduling after CANCELLED
   it('16. Repeated scheduling after CANCELLED: reminder job remains CANCELLED and is never reactivated to PENDING', async () => {
     const booking = await createTestBooking();
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     // Mark job as CANCELLED
     await pool.execute(
       `UPDATE notification_jobs SET status = 'CANCELLED', last_error = 'Stale reminder'
-       WHERE entity_id = ? AND job_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_id = ? AND job_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
 
@@ -750,14 +747,13 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     // Assert status is STILL CANCELLED, NOT PENDING
     const [rows] = await pool.execute(
       `SELECT status, last_error FROM notification_jobs 
-       WHERE entity_id = ? AND job_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_id = ? AND job_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
     assert.equal(rows[0].status, 'CANCELLED');
@@ -767,20 +763,18 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
   // 17. Repeated scheduling after FAILED
   it('17. Repeated scheduling after FAILED: reminder job remains FAILED and is never reactivated to PENDING', async () => {
     const booking = await createTestBooking();
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     // Mark job as permanently FAILED
     await pool.execute(
       `UPDATE notification_jobs SET status = 'FAILED', last_error = 'Permanent failure'
-       WHERE entity_id = ? AND job_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_id = ? AND job_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
 
@@ -789,14 +783,13 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     // Assert status is STILL FAILED, NOT PENDING
     const [rows] = await pool.execute(
       `SELECT status, last_error FROM notification_jobs 
-       WHERE entity_id = ? AND job_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_id = ? AND job_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
     assert.equal(rows[0].status, 'FAILED');
@@ -806,15 +799,13 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
   // 18. Rescheduling creates reminders for new schedule_version while old version remains invalidated
   it('18. Rescheduling creates reminders for new schedule_version while old version remains invalidated', async () => {
     const booking = await createTestBooking({ scheduleVersion: 1 });
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     // 1. Initial schedule at version 1
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     // 2. Booking is rescheduled to a new time and version 2
@@ -831,10 +822,9 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: '14:00:00',
-      scheduleVersion: 2,
-      now: fixedNow
+      scheduleVersion: 2
     });
-    assert.equal(newJobs.length, 3);
+    assert.equal(newJobs.length, 7);
 
     // Verify database state: Version 1 jobs are CANCELLED, Version 2 jobs are PENDING
     const [v1Rows] = await pool.execute(
@@ -847,35 +837,33 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       `SELECT status FROM notification_jobs WHERE entity_id = ? AND schedule_version = 2;`,
       [String(booking.id)]
     );
-    assert.equal(v2Rows.length, 3);
+    assert.equal(v2Rows.length, 7);
     v2Rows.forEach((r) => assert.equal(r.status, 'PENDING'));
   });
 
   // 19. Repeated scheduler execution does not duplicate outbox events or notifications
   it('19. Repeated scheduler execution: does not duplicate outbox events or notifications', async () => {
     const booking = await createTestBooking();
-    const fixedNow = new Date('2026-11-15T10:00:00Z');
 
     // 1. Schedule reminders
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
-    // Make 24H reminder eligible
+    // Make 1D reminder eligible
     await pool.execute(
       `UPDATE notification_jobs SET scheduled_at = NOW() - INTERVAL 1 MINUTE
-       WHERE entity_id = ? AND job_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_id = ? AND job_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
 
     // 2. Claim and process reminder job
     const workerToken = crypto.randomUUID();
     const claimed = await bookingReminderService.claimReminderJobsBatch({ workerLeaseToken: workerToken, batchSize: 5 });
-    const target = claimed.find((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_24H_REMINDER');
+    const target = claimed.find((j) => j.entity_id === String(booking.id) && j.job_type === 'BOOKING_1D_REMINDER');
     assert.ok(target);
 
     const outcome = await bookingReminderService.processSingleReminderJob(target, { workerLeaseToken: workerToken });
@@ -886,21 +874,19 @@ describe('Stage 4: Booking Reminders & Schedule Versioning Tests', () => {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
     await bookingReminderService.scheduleBookingReminders(pool, {
       bookingId: booking.id,
       dateKey: booking.dateKey,
       startTime: booking.startTime,
-      scheduleVersion: 1,
-      now: fixedNow
+      scheduleVersion: 1
     });
 
     // Assert: Exactly ONE outbox event exists for this reminder
     const [outboxCount] = await pool.execute(
       `SELECT COUNT(*) AS total FROM notification_outbox 
-       WHERE entity_type = 'booking' AND entity_id = ? AND event_type = 'BOOKING_24H_REMINDER';`,
+       WHERE entity_type = 'booking' AND entity_id = ? AND event_type = 'BOOKING_1D_REMINDER';`,
       [String(booking.id)]
     );
     assert.equal(Number(outboxCount[0].total), 1, 'Exactly one outbox event must exist');

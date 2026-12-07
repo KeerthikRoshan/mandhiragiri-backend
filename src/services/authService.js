@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const authModel = require('../models/authModel');
 const ApiError = require('../utils/ApiError');
@@ -11,6 +12,22 @@ const {
 const DUMMY_HASH = '$2b$12$e8Y6/m5L4wO7q3NlWpA1q.1xYk2YyJ9kGqE9x0sWk9N9N9N9N9N9e';
 const isActive = (status) => String(status).toLowerCase() === 'active';
 const isStaffRole = (role) => ['STAFF', 'PRIEST', 'ASSISTANT'].includes(String(role).toUpperCase());
+
+const getRecoveryWindowSeconds = () => {
+  const parsed = parseInt(process.env.REFRESH_RECOVERY_WINDOW_SECONDS, 10);
+  if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 60) {
+    return parsed;
+  }
+  return 15;
+};
+
+const getMaxRecoveryCount = () => {
+  const parsed = parseInt(process.env.REFRESH_MAX_RECOVERY_COUNT, 10);
+  if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 3) {
+    return parsed;
+  }
+  return 2;
+};
 
 /**
  * Calculate refresh token expiry date
@@ -70,13 +87,15 @@ const loginUser = async ({ mobileNumber, password, role, ipAddress, userAgent })
 
   const refreshToken = generateRefreshToken();
   const tokenHash = hashToken(refreshToken);
+  const familyId = crypto.randomBytes(16).toString('hex');
   const expiresDate = getRefreshTokenExpiry();
   const tokenExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
-  // Create persistent session
+  // Create persistent session with family lineage
   await authModel.createSession({
     userId: user.id,
     tokenHash,
+    familyId,
     ipAddress,
     userAgent,
     expiresAt: expiresDate
@@ -154,7 +173,8 @@ const loginUser = async ({ mobileNumber, password, role, ipAddress, userAgent })
 };
 
 /**
- * Rotate refresh token and issue new token pair
+ * Rotate refresh token and issue new token pair with atomic row locking and
+ * bounded rotation-recovery window for interrupted or concurrent refreshes.
  * @param {Object} params - { refreshToken, ipAddress, userAgent }
  */
 const refreshTokens = async ({ refreshToken, ipAddress, userAgent }) => {
@@ -163,55 +183,48 @@ const refreshTokens = async ({ refreshToken, ipAddress, userAgent }) => {
   }
 
   const tokenHash = hashToken(refreshToken);
-  const session = await authModel.findSessionByTokenHash(tokenHash);
-
-  if (!session) {
-    throw new ApiError(401, 'Invalid or expired refresh token', true, { credentials: 'Invalid or expired refresh token' });
-  }
-
-  if (session.is_revoked) {
-    await authModel.revokeAllUserSessions(session.user_id);
-    throw new ApiError(401, 'Session has been revoked due to security breach', true);
-  }
-
-  const now = new Date();
-  if (new Date(session.expires_at) < now) {
-    await authModel.revokeSessionById(session.id);
-    throw new ApiError(401, 'Refresh token has expired. Please log in again.', true);
-  }
-
-  const user = await authModel.findUserById(session.user_id);
-  if (!user || !isActive(user.status)) {
-    await authModel.revokeSessionById(session.id);
-    throw new ApiError(401, 'User account is inactive or not found', true);
-  }
-
-  // Revoke old session (Rotation)
-  await authModel.revokeSessionById(session.id);
-
-  // Generate new token pair
-  const newAccessToken = generateAccessToken({
-    id: user.id,
-    role: user.role
-  });
-
   const newRefreshToken = generateRefreshToken();
   const newTokenHash = hashToken(newRefreshToken);
   const expiresDate = getRefreshTokenExpiry();
   const tokenExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
-  await authModel.createSession({
-    userId: user.id,
-    tokenHash: newTokenHash,
+  const rotation = await authModel.rotateRefreshSession({
+    tokenHash,
+    newTokenHash,
     ipAddress,
     userAgent,
-    expiresAt: expiresDate
+    newExpiresAt: expiresDate,
+    recoveryWindowSeconds: getRecoveryWindowSeconds(),
+    maxRecoveryCount: getMaxRecoveryCount()
+  });
+
+  if (rotation.status === 'NOT_FOUND') {
+    throw new ApiError(401, 'Invalid or expired refresh token', true, { credentials: 'Invalid or expired refresh token' });
+  }
+
+  if (rotation.status === 'REUSED') {
+    throw new ApiError(401, 'Session has been revoked due to security breach', true);
+  }
+
+  if (rotation.status === 'EXPIRED') {
+    throw new ApiError(401, 'Refresh token has expired. Please log in again.', true);
+  }
+
+  if (rotation.status === 'INACTIVE_USER') {
+    throw new ApiError(401, 'User account is inactive or not found', true);
+  }
+
+  const { user } = rotation;
+  const newAccessToken = generateAccessToken({
+    id: user.id,
+    role: user.role
   });
 
   return {
     token: newAccessToken,
     refreshToken: newRefreshToken,
     expiresAt: tokenExpiresAt,
+    recoveredFromRotation: Boolean(rotation.recoveryUsed),
     user: {
       id: user.id,
       nameEnglish: user.name_english,

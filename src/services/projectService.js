@@ -423,27 +423,41 @@ const updateStaff = async (id, input) => {
 
 const getDailyAttendance = async ({ date, status, role, search }) => {
   const rows = await projectModel.getDailyAttendance(date);
-  const formatted = rows.map((row) => ({
-    id: `${row.staff_id}_${date}`,
-    staffId: String(row.staff_id),
-    staffCode: row.staff_code,
-    staffNameEnglish: row.name_english,
-    staffNameTamil: row.name_tamil,
-    designation: row.designation,
-    staffRole: row.staff_role,
-    phone: row.phone,
-    avatarUrl: row.avatar_url,
-    // Backward-compatibility aliases
-    designationTamil: row.designation,
-    designationEnglish: row.designation,
-    roleCategory: (row.staff_role || 'Priest').toLowerCase(),
-    status: row.status ? row.status.toLowerCase() : 'not_marked',
-    isLeave: row.status ? row.status.toLowerCase() === 'leave' : false,
-    submissionTime: displayTime(row.submission_time),
-    remarks: row.remarks,
-    updatedAt: row.updated_at ? dateIso(row.updated_at) : null,
-    updatedBy: row.updated_by || (row.status ? 'Self (Staff Portal)' : null)
-  }));
+  const formatted = rows.map((row) => {
+    const hasManualAttendance = Boolean(row.status);
+    const hasApprovedLeave = !hasManualAttendance && Boolean(Number(row.has_approved_leave));
+    const normalizedStatus = hasManualAttendance
+      ? row.status.toLowerCase()
+      : hasApprovedLeave
+        ? 'leave'
+        : 'not_marked';
+
+    return {
+      id: `${row.staff_id}_${date}`,
+      staffId: String(row.staff_id),
+      staffCode: row.staff_code,
+      staffNameEnglish: row.name_english,
+      staffNameTamil: row.name_tamil,
+      designation: row.designation,
+      staffRole: row.staff_role,
+      phone: row.phone,
+      avatarUrl: row.avatar_url,
+      // Backward-compatibility aliases
+      designationTamil: row.designation,
+      designationEnglish: row.designation,
+      roleCategory: (row.staff_role || 'Priest').toLowerCase(),
+      status: normalizedStatus,
+      isLeave: normalizedStatus === 'leave',
+      submissionTime: displayTime(row.submission_time),
+      remarks: hasManualAttendance
+        ? row.remarks
+        : hasApprovedLeave
+          ? 'அங்கீகரிக்கப்பட்ட விடுப்பு (Approved Leave)'
+          : null,
+      updatedAt: row.updated_at ? dateIso(row.updated_at) : null,
+      updatedBy: row.updated_by || (hasManualAttendance ? 'Self (Staff Portal)' : null)
+    };
+  });
   const summary = {
     totalStaff: formatted.length,
     presentCount: formatted.filter((row) => row.status === 'present').length,

@@ -37,8 +37,8 @@ describe('Notification Management System Tests (Phase 2)', () => {
       assert.equal(notificationModel.toUtcIso(undefined), null);
     });
 
-    it('contains all core event types', () => {
-      assert.equal(ALL_EVENT_TYPES.length, 13);
+    it('contains all core and reminder event types matching NOTIFICATION_EVENTS', () => {
+      assert.equal(ALL_EVENT_TYPES.length, new Set(Object.values(NOTIFICATION_EVENTS)).size);
       assert.ok(ALL_EVENT_TYPES.includes('BOOKING_CREATED'));
       assert.ok(ALL_EVENT_TYPES.includes('BOOKING_ASSIGNED'));
       assert.ok(ALL_EVENT_TYPES.includes('BOOKING_RESCHEDULED'));
@@ -266,14 +266,14 @@ describe('Notification Management System Tests (Phase 2)', () => {
       }
     });
 
-    it('Time-based reminders (24H, 1H, 5M) notify Admins and assigned Priest', async () => {
+    it('Time-based reminders (5D..1D, 1H, 10M) notify Admins and assigned Priest', async () => {
       notificationModel.resolveActiveAdminUserIds = async () => [1, 2];
       notificationModel.resolveBookingAssignedStaffUserId = async (priestId) => {
         return priestId === 9 ? 29 : null;
       };
 
       try {
-        for (const remEvent of ['BOOKING_24H_REMINDER', 'BOOKING_1H_REMINDER', 'BOOKING_5M_REMINDER']) {
+        for (const remEvent of ['BOOKING_5D_REMINDER', 'BOOKING_1D_REMINDER', 'BOOKING_1H_REMINDER', 'BOOKING_10M_REMINDER']) {
           const recs = await notificationService.resolveRecipientsForEvent(remEvent, { priestId: 9 });
           assert.deepEqual(recs.sort((a, b) => a - b), [1, 2, 29]);
         }

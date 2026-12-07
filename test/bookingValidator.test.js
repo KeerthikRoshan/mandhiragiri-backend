@@ -2,6 +2,15 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const { validateBooking, validateUpdateBooking } = require('../src/validators/bookingValidator');
 
+const getFutureDateKey = (daysAhead = 5) => {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date(Date.now() + daysAhead * 86400000));
+};
+
 const runValidator = async (validatorMiddleware, body) => {
   const req = { body, method: 'POST', originalUrl: '/api/v1/bookings' };
   let nextCalled = false;
@@ -30,7 +39,7 @@ const runValidator = async (validatorMiddleware, body) => {
 describe('Backend bookingValidator Unit Tests', () => {
   test('valid booking passes validation', async () => {
     const validBody = {
-      dateKey: '2026-12-01',
+      dateKey: getFutureDateKey(5),
       startTime: '06:30 AM',
       durationMinutes: 120,
       title: 'கணபதி ஹோமம் (Ganapathi Homam)',
@@ -47,7 +56,7 @@ describe('Backend bookingValidator Unit Tests', () => {
 
   test('rejects whitespace-only title', async () => {
     const body = {
-      dateKey: '2026-12-01',
+      dateKey: getFutureDateKey(5),
       startTime: '06:30 AM',
       durationMinutes: 120,
       title: '     ',
@@ -64,7 +73,7 @@ describe('Backend bookingValidator Unit Tests', () => {
 
   test('rejects whitespace-only clientName', async () => {
     const body = {
-      dateKey: '2026-12-01',
+      dateKey: getFutureDateKey(5),
       startTime: '06:30 AM',
       durationMinutes: 120,
       title: 'Ganapathi Homam',
@@ -81,7 +90,7 @@ describe('Backend bookingValidator Unit Tests', () => {
 
   test('rejects invalid start time format', async () => {
     const body = {
-      dateKey: '2026-12-01',
+      dateKey: getFutureDateKey(5),
       startTime: '25:99',
       durationMinutes: 60,
       title: 'Ganapathi Homam',
@@ -98,7 +107,7 @@ describe('Backend bookingValidator Unit Tests', () => {
 
   test('rejects durationMinutes out of bounds (< 15 or > 1440)', async () => {
     const bodyTooLow = {
-      dateKey: '2026-12-01',
+      dateKey: getFutureDateKey(5),
       startTime: '06:30 AM',
       durationMinutes: 10,
       title: 'Ganapathi Homam',
@@ -115,7 +124,7 @@ describe('Backend bookingValidator Unit Tests', () => {
 
   test('rejects advance amount greater than total amount', async () => {
     const body = {
-      dateKey: '2026-12-01',
+      dateKey: getFutureDateKey(5),
       startTime: '06:30 AM',
       durationMinutes: 60,
       title: 'Ganapathi Homam',

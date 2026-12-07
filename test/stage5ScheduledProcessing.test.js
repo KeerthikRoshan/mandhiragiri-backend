@@ -378,7 +378,7 @@ describe('Stage 5: Scheduled Processing & Cron Automation Tests', () => {
     assert.ok(content.push !== undefined);
   });
 
-  // 7. Bilingual content generation for all 12 actively emitted Phase 4 events
+  // 7. Bilingual content generation for all active outbox event types
   it('7. Bilingual content generation: generates Tamil and English content for all 12 active event types', () => {
     const activeEvents = [
       'BOOKING_CREATED',
@@ -391,7 +391,7 @@ describe('Stage 5: Scheduled Processing & Cron Automation Tests', () => {
       'LEAVE_REQUESTED',
       'LEAVE_APPROVED',
       'LEAVE_REJECTED',
-      'BOOKING_24H_REMINDER',
+      'BOOKING_1D_REMINDER',
       'BOOKING_1H_REMINDER'
     ];
 

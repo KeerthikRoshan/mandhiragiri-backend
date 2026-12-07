@@ -428,13 +428,20 @@ const getDailyAttendance = async (date) => {
     SELECT s.id AS staff_id, s.staff_id AS staff_code, s.name_english, s.name_tamil,
       s.designation, s.staff_role, s.phone, s.avatar_url,
       a.status, a.submission_time, a.remarks,
-      a.updated_at, updater.name AS updated_by
+      a.updated_at, updater.name AS updated_by,
+      CASE WHEN lr.staff_id IS NOT NULL THEN 1 ELSE 0 END AS has_approved_leave
     FROM staff s
     LEFT JOIN attendance_records a ON a.staff_id = s.id AND a.date_key = ?
     LEFT JOIN users updater ON updater.id = a.updated_by
+    LEFT JOIN (
+      SELECT DISTINCT staff_id
+      FROM leave_requests
+      WHERE status = 'APPROVED'
+        AND ? BETWEEN start_date AND end_date
+    ) lr ON lr.staff_id = s.id
     WHERE LOWER(s.status) = 'active'
     ORDER BY s.name_english;
-  `, [date]);
+  `, [date, date]);
   return rows;
 };
 

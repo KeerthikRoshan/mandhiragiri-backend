@@ -169,7 +169,7 @@ test('5. Normalizes OneBhakthi response into standard Tamil-first structure', ()
 });
 
 test('6. Caching and retrieval in MySQL daily_panchangam table with auto cleanup', async () => {
-  const testDate = '2099-12-31';
+  const testDate = '2035-12-31';
   const testNormalized = panchangamService.normalizeOneBhakthiResponse(MOCK_ONEBHAKTHI_RECORD, testDate);
 
   // Save to MySQL cache
@@ -182,10 +182,10 @@ test('6. Caching and retrieval in MySQL daily_panchangam table with auto cleanup
   assert.equal(cached.location, 'திருப்பூர்');
   assert.equal(cached.tithi.name, 'சஷ்டி');
 
-  // Cleanup should delete past records but keep testDate (since testDate is in 2099)
-  const cleaned = await panchangamService.cleanExpiredDailyPanchangam('2099-01-01');
+  // Cleanup should delete past records but keep testDate (within MariaDB TIMESTAMP 2038 range)
+  await panchangamService.cleanExpiredDailyPanchangam('2035-01-01');
   const stillExists = await panchangamService.getCachedDailyPanchangam(testDate);
-  assert.ok(stillExists, '2099-12-31 should not be deleted by cleanup before 2099-01-01');
+  assert.ok(stillExists, '2035-12-31 should not be deleted by cleanup before 2035-01-01');
 
   // Clean test date directly
   const { pool } = require('../src/config/database');

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const mysql = require('mysql2/promise');
+require('dotenv').config({ quiet: true });
 
 describe('Stage 1: Migration 014 Repeatability & Schema Verification in Isolated Test Database', () => {
   let connection;
@@ -11,10 +12,10 @@ describe('Stage 1: Migration 014 Repeatability & Schema Verification in Isolated
 
   before(async () => {
     connection = await mysql.createConnection({
-      host: '127.0.0.1',
-      port: 3308,
-      user: 'root',
-      password: '',
+      host: process.env.DB_HOST || '127.0.0.1',
+      port: parseInt(process.env.DB_PORT, 10) || 3306,
+      user: process.env.DB_USER || 'root',
+      password: process.env.DB_PASSWORD || '',
       multipleStatements: true
     });
 
