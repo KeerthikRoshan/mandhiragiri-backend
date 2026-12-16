@@ -429,15 +429,22 @@ const getDailyAttendance = async (date) => {
       s.designation, s.staff_role, s.phone, s.avatar_url,
       a.status, a.submission_time, a.remarks,
       a.updated_at, updater.name AS updated_by,
-      CASE WHEN lr.staff_id IS NOT NULL THEN 1 ELSE 0 END AS has_approved_leave
+      CASE WHEN lr.staff_id IS NOT NULL THEN 1 ELSE 0 END AS has_approved_leave,
+      COALESCE(lr.has_full_day_leave, 0) AS has_full_day_leave,
+      COALESCE(lr.has_first_half_leave, 0) AS has_first_half_leave,
+      COALESCE(lr.has_second_half_leave, 0) AS has_second_half_leave
     FROM staff s
     LEFT JOIN attendance_records a ON a.staff_id = s.id AND a.date_key = ?
     LEFT JOIN users updater ON updater.id = a.updated_by
     LEFT JOIN (
-      SELECT DISTINCT staff_id
+      SELECT staff_id,
+        MAX(CASE WHEN COALESCE(leave_duration, 'FULL_DAY') = 'FULL_DAY' THEN 1 ELSE 0 END) AS has_full_day_leave,
+        MAX(CASE WHEN leave_duration = 'HALF_DAY' AND half_day_period = 'FIRST_HALF' THEN 1 ELSE 0 END) AS has_first_half_leave,
+        MAX(CASE WHEN leave_duration = 'HALF_DAY' AND half_day_period = 'SECOND_HALF' THEN 1 ELSE 0 END) AS has_second_half_leave
       FROM leave_requests
       WHERE status = 'APPROVED'
         AND ? BETWEEN start_date AND end_date
+      GROUP BY staff_id
     ) lr ON lr.staff_id = s.id
     WHERE LOWER(s.status) = 'active'
     ORDER BY s.name_english;
@@ -587,7 +594,11 @@ const listLeaveRequests = async (status = 'ALL', staffId = null) => {
     SELECT COUNT(*) AS all_count,
       SUM(status = 'PENDING') AS pending_count,
       SUM(status = 'APPROVED') AS approved_count,
-      SUM(status = 'REJECTED') AS rejected_count
+      SUM(status = 'REJECTED') AS rejected_count,
+      COALESCE(SUM(CASE WHEN COALESCE(leave_duration, 'FULL_DAY') = 'HALF_DAY' THEN 0.5 ELSE DATEDIFF(end_date, start_date) + 1 END), 0) AS all_days,
+      COALESCE(SUM(CASE WHEN status = 'PENDING' THEN (CASE WHEN COALESCE(leave_duration, 'FULL_DAY') = 'HALF_DAY' THEN 0.5 ELSE DATEDIFF(end_date, start_date) + 1 END) ELSE 0 END), 0) AS pending_days,
+      COALESCE(SUM(CASE WHEN status = 'APPROVED' THEN (CASE WHEN COALESCE(leave_duration, 'FULL_DAY') = 'HALF_DAY' THEN 0.5 ELSE DATEDIFF(end_date, start_date) + 1 END) ELSE 0 END), 0) AS approved_days,
+      COALESCE(SUM(CASE WHEN status = 'REJECTED' THEN (CASE WHEN COALESCE(leave_duration, 'FULL_DAY') = 'HALF_DAY' THEN 0.5 ELSE DATEDIFF(end_date, start_date) + 1 END) ELSE 0 END), 0) AS rejected_days
     FROM leave_requests l
     ${staffId ? 'WHERE l.staff_id = ?' : ''};
   `, staffId ? [staffId] : []);
@@ -603,7 +614,23 @@ const listLeaveRequests = async (status = 'ALL', staffId = null) => {
   return { counts: counts[0], leaves };
 };
 
-const createLeaveRequest = async ({ staffId, startDate, endDate, leaveType, reason }, conn = null) => {
+const createLeaveRequest = async ({
+  staffId,
+  startDate,
+  endDate,
+  leaveType,
+  leaveDuration = 'FULL_DAY',
+  halfDayPeriod = null,
+  reason
+}, conn = null) => {
+  const normalizedDuration = String(leaveDuration || 'FULL_DAY').trim().toUpperCase() === 'HALF_DAY'
+    ? 'HALF_DAY'
+    : 'FULL_DAY';
+  const normalizedPeriod = normalizedDuration === 'HALF_DAY'
+    ? String(halfDayPeriod || '').trim().toUpperCase()
+    : null;
+  const effectiveEndDate = normalizedDuration === 'HALF_DAY' ? startDate : endDate;
+
   const isExternalConn = Boolean(conn);
   const connection = conn || (await pool.getConnection());
   try {
@@ -611,19 +638,37 @@ const createLeaveRequest = async ({ staffId, startDate, endDate, leaveType, reas
 
     const [staffRows] = await connection.execute('SELECT id, staff_id, name_english, name_tamil FROM staff WHERE id = ? FOR UPDATE;', [staffId]);
     const staffMember = staffRows[0] || null;
-    const [overlaps] = await connection.execute(`
-      SELECT id FROM leave_requests
-      WHERE staff_id = ? AND status IN ('PENDING', 'APPROVED')
-        AND start_date <= ? AND end_date >= ? LIMIT 1;
-    `, [staffId, endDate, startDate]);
+
+    let overlaps;
+    if (normalizedDuration === 'HALF_DAY') {
+      [overlaps] = await connection.execute(`
+        SELECT id FROM leave_requests
+        WHERE staff_id = ? AND status IN ('PENDING', 'APPROVED')
+          AND start_date <= ? AND end_date >= ?
+          AND (
+            COALESCE(leave_duration, 'FULL_DAY') = 'FULL_DAY'
+            OR half_day_period IS NULL
+            OR half_day_period = ?
+          )
+        LIMIT 1;
+      `, [staffId, effectiveEndDate, startDate, normalizedPeriod]);
+    } else {
+      [overlaps] = await connection.execute(`
+        SELECT id FROM leave_requests
+        WHERE staff_id = ? AND status IN ('PENDING', 'APPROVED')
+          AND start_date <= ? AND end_date >= ?
+        LIMIT 1;
+      `, [staffId, effectiveEndDate, startDate]);
+    }
+
     if (overlaps.length) {
       if (!isExternalConn) await connection.rollback();
       return { conflict: true };
     }
     const [result] = await connection.execute(`
-      INSERT INTO leave_requests (staff_id, start_date, end_date, leave_type, reason, decision_version)
-      VALUES (?, ?, ?, ?, ?, 0);
-    `, [staffId, startDate, endDate, leaveType, reason]);
+      INSERT INTO leave_requests (staff_id, start_date, end_date, leave_type, leave_duration, half_day_period, reason, decision_version)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0);
+    `, [staffId, startDate, effectiveEndDate, leaveType, normalizedDuration, normalizedPeriod, reason]);
 
     const leaveId = result.insertId;
 
@@ -641,8 +686,10 @@ const createLeaveRequest = async ({ staffId, startDate, endDate, leaveType, reas
         staffNameEn: staffMember?.name_english || '',
         staffNameTa: staffMember?.name_tamil || staffMember?.name_english || '',
         startDate,
-        endDate,
+        endDate: effectiveEndDate,
         leaveType,
+        leaveDuration: normalizedDuration,
+        halfDayPeriod: normalizedPeriod,
         reason
       }
     });
@@ -707,7 +754,9 @@ const decideLeaveRequest = async ({ leaveId, decision, remarks, decidedBy }, con
         decisionVersion: newVersion,
         startDate: startDateStr,
         endDate: endDateStr,
-        leaveType: leaveRow.leave_type || 'CASUAL'
+        leaveType: leaveRow.leave_type || 'CASUAL',
+        leaveDuration: leaveRow.leave_duration || 'FULL_DAY',
+        halfDayPeriod: leaveRow.half_day_period || null
       }
     });
 
@@ -721,6 +770,17 @@ const decideLeaveRequest = async ({ leaveId, decision, remarks, decidedBy }, con
   }
 };
 
+const getAshramWorkingHours = async () => {
+  const [rows] = await pool.execute(
+    'SELECT morning_hours, evening_hours FROM admin_profiles ORDER BY id ASC LIMIT 1;'
+  );
+  const row = rows[0] || {};
+  return {
+    morningHours: row.morning_hours || null,
+    eveningHours: row.evening_hours || null
+  };
+};
+
 const getStaffDashboard = async (staffId, date) => {
   const [staffRows] = await pool.execute('SELECT * FROM staff WHERE id = ? LIMIT 1;', [staffId]);
   if (!staffRows.length) return null;
@@ -731,6 +791,14 @@ const getStaffDashboard = async (staffId, date) => {
   const [attendanceRows] = await pool.execute(`
     SELECT * FROM attendance_records WHERE staff_id = ? AND date_key = ? LIMIT 1;
   `, [staffId, date]);
+  const [approvedLeaves] = await pool.execute(`
+    SELECT id, leave_type, leave_duration, half_day_period, reason
+    FROM leave_requests
+    WHERE staff_id = ? AND status = 'APPROVED'
+      AND ? BETWEEN start_date AND end_date
+    ORDER BY half_day_period ASC, id ASC;
+  `, [staffId, date]);
+  const workingHours = await getAshramWorkingHours().catch(() => ({ morningHours: null, eveningHours: null }));
   const [counts] = await pool.execute(`
     SELECT
       SUM(date_key = ? AND status != 'cancelled') AS today_count,
@@ -753,6 +821,8 @@ const getStaffDashboard = async (staffId, date) => {
   return {
     staff,
     attendance: attendanceRows[0] || null,
+    approvedLeaves,
+    workingHours,
     counts: counts[0],
     events,
     reminders
@@ -1024,6 +1094,7 @@ module.exports = {
   createLeaveRequest,
   decideLeaveRequest,
   getStaffDashboard,
+  getAshramWorkingHours,
   completeEvent,
   getAdminProfile,
   updateAdminAvatar,

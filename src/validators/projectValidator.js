@@ -287,8 +287,40 @@ module.exports = {
     body('adminRemarks').optional({ values: 'null' }).isLength({ max: 1000 })
   ]),
   validateLeaveApplication: validate([
-    body('startDate').custom((value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`))),
-    body('endDate').custom((value, { req }) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) && value >= req.body.startDate),
+    body('startDate')
+      .custom((value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)))
+      .withMessage('Valid startDate (YYYY-MM-DD) is required.'),
+    body('leaveDuration')
+      .optional({ values: 'null' })
+      .custom((value) => {
+        if (value === '') return true;
+        return ['FULL_DAY', 'HALF_DAY'].includes(String(value).trim().toUpperCase());
+      })
+      .withMessage('leaveDuration must be FULL_DAY or HALF_DAY.'),
+    body('endDate')
+      .custom((value, { req }) => {
+        const duration = String(req.body.leaveDuration || 'FULL_DAY').trim().toUpperCase() || 'FULL_DAY';
+        const effectiveEnd = (!value && duration === 'HALF_DAY') ? req.body.startDate : value;
+        if (!effectiveEnd || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveEnd) || Number.isNaN(Date.parse(`${effectiveEnd}T00:00:00Z`))) {
+          return false;
+        }
+        if (duration === 'HALF_DAY') {
+          return effectiveEnd === req.body.startDate;
+        }
+        return effectiveEnd >= req.body.startDate;
+      })
+      .withMessage('Valid endDate matching the selected leaveDuration is required.'),
+    body('halfDayPeriod')
+      .custom((value, { req }) => {
+        const duration = String(req.body.leaveDuration || 'FULL_DAY').trim().toUpperCase() || 'FULL_DAY';
+        const hasPeriod = value !== undefined && value !== null && String(value).trim() !== '';
+        if (duration === 'HALF_DAY') {
+          if (!hasPeriod) return false;
+          return ['FIRST_HALF', 'SECOND_HALF'].includes(String(value).trim().toUpperCase());
+        }
+        return !hasPeriod;
+      })
+      .withMessage('halfDayPeriod must be FIRST_HALF or SECOND_HALF for HALF_DAY requests, and null for FULL_DAY requests.'),
     body('leaveType').trim().notEmpty().isLength({ max: 40 }),
     body('reason').trim().notEmpty().isLength({ max: 1000 })
   ]),

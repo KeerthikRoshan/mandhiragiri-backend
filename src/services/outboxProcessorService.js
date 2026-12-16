@@ -186,7 +186,20 @@ const generateBilingualContent = (eventType, payload = {}) => {
         priority: 'high'
       };
 
-    case NOTIFICATION_EVENTS.LEAVE_REQUESTED:
+    case NOTIFICATION_EVENTS.LEAVE_REQUESTED: {
+      const isHalfDay = String(payload.leaveDuration || '').toUpperCase() === 'HALF_DAY';
+      if (isHalfDay) {
+        const isFirst = String(payload.halfDayPeriod || '').toUpperCase() === 'FIRST_HALF';
+        const periodEn = isFirst ? 'First Half (Morning)' : 'Second Half (Afternoon)';
+        const periodTa = isFirst ? 'முதல் பாதி (காலை)' : 'இரண்டாவது பாதி (மதியம்)';
+        return {
+          titleEn: 'New Half-Day Leave Request',
+          bodyEn: `${staffName || `Staff #${staffId}`} requested Half-Day ${payload.leaveType || 'leave'} — ${periodEn} on ${payload.startDate}.`,
+          titleTa: 'புதிய அரை நாள் விடுப்பு விண்ணப்பம்',
+          bodyTa: `ஊழியர் ${staffNameTa || `#${staffId}`} ${payload.startDate} அன்று அரை நாள் (${periodTa}) ${payload.leaveType || 'விடுப்பு'} விண்ணப்பித்துள்ளார்.`,
+          priority: 'normal'
+        };
+      }
       return {
         titleEn: 'New Leave Request',
         bodyEn: `${staffName || `Staff #${staffId}`} has submitted a ${payload.leaveType || 'leave'} request from ${payload.startDate} to ${payload.endDate}.`,
@@ -194,8 +207,22 @@ const generateBilingualContent = (eventType, payload = {}) => {
         bodyTa: `ஊழியர் ${staffNameTa || `#${staffId}`} ${payload.startDate} முதல் ${payload.endDate} வரை ${payload.leaveType || 'விடுப்பு'} விண்ணப்பித்துள்ளார்.`,
         priority: 'normal'
       };
+    }
 
-    case NOTIFICATION_EVENTS.LEAVE_APPROVED:
+    case NOTIFICATION_EVENTS.LEAVE_APPROVED: {
+      const isHalfDay = String(payload.leaveDuration || '').toUpperCase() === 'HALF_DAY';
+      if (isHalfDay) {
+        const isFirst = String(payload.halfDayPeriod || '').toUpperCase() === 'FIRST_HALF';
+        const periodEn = isFirst ? 'First Half' : 'Second Half';
+        const periodTa = isFirst ? 'முதல் பாதி' : 'இரண்டாவது பாதி';
+        return {
+          titleEn: 'Half-Day Leave Approved',
+          bodyEn: `Your Half-Day Leave (${periodEn}) for ${payload.leaveType || 'leave'} on ${payload.startDate} has been approved.`,
+          titleTa: 'அரை நாள் விடுப்பு ஏற்கப்பட்டது',
+          bodyTa: `${payload.startDate} அன்று உங்கள் அரை நாள் (${periodTa}) விடுப்பு விண்ணப்பம் நிர்வாகத்தால் ஏற்கப்பட்டது.`,
+          priority: 'normal'
+        };
+      }
       return {
         titleEn: 'Leave Request Approved',
         bodyEn: `Your leave request from ${payload.startDate} to ${payload.endDate} has been approved.`,
@@ -203,8 +230,22 @@ const generateBilingualContent = (eventType, payload = {}) => {
         bodyTa: `உங்கள் விடுப்பு விண்ணப்பம் (${payload.startDate} முதல் ${payload.endDate}) நிர்வாகத்தால் ஏற்கப்பட்டது.`,
         priority: 'normal'
       };
+    }
 
-    case NOTIFICATION_EVENTS.LEAVE_REJECTED:
+    case NOTIFICATION_EVENTS.LEAVE_REJECTED: {
+      const isHalfDay = String(payload.leaveDuration || '').toUpperCase() === 'HALF_DAY';
+      if (isHalfDay) {
+        const isFirst = String(payload.halfDayPeriod || '').toUpperCase() === 'FIRST_HALF';
+        const periodEn = isFirst ? 'First Half' : 'Second Half';
+        const periodTa = isFirst ? 'முதல் பாதி' : 'இரண்டாவது பாதி';
+        return {
+          titleEn: 'Half-Day Leave Rejected',
+          bodyEn: `Your Half-Day Leave (${periodEn}) for ${payload.leaveType || 'leave'} on ${payload.startDate} has been rejected.`,
+          titleTa: 'அரை நாள் விடுப்பு நிராகரிக்கப்பட்டது',
+          bodyTa: `${payload.startDate} அன்று உங்கள் அரை நாள் (${periodTa}) விடுப்பு விண்ணப்பம் நிர்வாகத்தால் நிராகரிக்கப்பட்டது.`,
+          priority: 'high'
+        };
+      }
       return {
         titleEn: 'Leave Request Rejected',
         bodyEn: `Your leave request from ${payload.startDate} to ${payload.endDate} has been rejected.`,
@@ -212,6 +253,7 @@ const generateBilingualContent = (eventType, payload = {}) => {
         bodyTa: `உங்கள் விடுப்பு விண்ணப்பம் (${payload.startDate} முதல் ${payload.endDate}) நிர்வாகத்தால் நிராகரிக்கப்பட்டது.`,
         priority: 'high'
       };
+    }
 
     case 'BOOKING_5D_REMINDER':
       return {

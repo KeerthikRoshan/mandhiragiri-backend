@@ -421,16 +421,95 @@ const updateStaff = async (id, input) => {
   return formatted;
 };
 
+const roundAttendanceCount = (value) => Math.round(Number(value || 0) * 10) / 10;
+
+const toIsoDateKey = (value) => {
+  if (!value) return '';
+  if (typeof value === 'string') return value.slice(0, 10);
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  return String(value).slice(0, 10);
+};
+
+const resolveDayAttendanceState = ({ manualStatus = null, leaveInfo = null }) => {
+  const hasManual = Boolean(manualStatus);
+  const normalizedManual = hasManual ? String(manualStatus).toLowerCase() : null;
+  const hasFirstHalf = Boolean(leaveInfo?.hasFirstHalfLeave);
+  const hasSecondHalf = Boolean(leaveInfo?.hasSecondHalfLeave);
+  const hasBothHalves = hasFirstHalf && hasSecondHalf;
+  const hasFullDayLeave =
+    Boolean(leaveInfo?.hasFullDayLeave) ||
+    hasBothHalves ||
+    (!hasFirstHalf && !hasSecondHalf && Boolean(leaveInfo?.hasLegacyApprovedLeave));
+  const hasSingleHalfDayLeave = !hasFullDayLeave && (hasFirstHalf !== hasSecondHalf);
+  const halfDayPeriod = hasSingleHalfDayLeave
+    ? (hasFirstHalf ? 'first_half' : 'second_half')
+    : hasBothHalves
+      ? 'both_halves'
+      : null;
+
+  let status = 'not_marked';
+  let isLeave = false;
+  let presentWeight = 0;
+  let absentWeight = 0;
+  let leaveWeight = 0;
+  let notMarkedWeight = 1;
+
+  if (hasManual) {
+    status = normalizedManual;
+    notMarkedWeight = 0;
+    if (status === 'leave') {
+      isLeave = true;
+      leaveWeight = 1;
+    } else if (hasSingleHalfDayLeave) {
+      leaveWeight = 0.5;
+      if (status === 'present') presentWeight = 0.5;
+      else if (status === 'absent') absentWeight = 0.5;
+      else notMarkedWeight = 0.5;
+    } else {
+      if (status === 'present') presentWeight = 1;
+      else if (status === 'absent') absentWeight = 1;
+      else notMarkedWeight = 1;
+    }
+  } else if (hasFullDayLeave) {
+    status = 'leave';
+    isLeave = true;
+    leaveWeight = 1;
+    notMarkedWeight = 0;
+  } else if (hasSingleHalfDayLeave) {
+    // Pending/remaining working half stays unmarked so normal attendance workflow remains open.
+    status = 'not_marked';
+    isLeave = false;
+    leaveWeight = 0.5;
+    notMarkedWeight = 0.5;
+  }
+
+  return {
+    status,
+    isLeave,
+    hasFullDayLeave,
+    hasHalfDayLeave: hasSingleHalfDayLeave,
+    leaveDuration: hasFullDayLeave ? 'full_day' : hasSingleHalfDayLeave ? 'half_day' : null,
+    halfDayPeriod,
+    presentWeight,
+    absentWeight,
+    leaveWeight,
+    notMarkedWeight
+  };
+};
+
 const getDailyAttendance = async ({ date, status, role, search }) => {
   const rows = await projectModel.getDailyAttendance(date);
   const formatted = rows.map((row) => {
     const hasManualAttendance = Boolean(row.status);
-    const hasApprovedLeave = !hasManualAttendance && Boolean(Number(row.has_approved_leave));
-    const normalizedStatus = hasManualAttendance
-      ? row.status.toLowerCase()
-      : hasApprovedLeave
-        ? 'leave'
-        : 'not_marked';
+    const resolved = resolveDayAttendanceState({
+      manualStatus: row.status,
+      leaveInfo: {
+        hasFullDayLeave: Boolean(Number(row.has_full_day_leave)),
+        hasFirstHalfLeave: Boolean(Number(row.has_first_half_leave)),
+        hasSecondHalfLeave: Boolean(Number(row.has_second_half_leave)),
+        hasLegacyApprovedLeave: Boolean(Number(row.has_approved_leave))
+      }
+    });
 
     return {
       id: `${row.staff_id}_${date}`,
@@ -446,27 +525,34 @@ const getDailyAttendance = async ({ date, status, role, search }) => {
       designationTamil: row.designation,
       designationEnglish: row.designation,
       roleCategory: (row.staff_role || 'Priest').toLowerCase(),
-      status: normalizedStatus,
-      isLeave: normalizedStatus === 'leave',
+      status: resolved.status,
+      isLeave: resolved.isLeave,
+      hasHalfDayLeave: resolved.hasHalfDayLeave,
+      leaveDuration: resolved.leaveDuration,
+      halfDayPeriod: resolved.halfDayPeriod,
+      presentWeight: resolved.presentWeight,
+      absentWeight: resolved.absentWeight,
+      leaveWeight: resolved.leaveWeight,
+      notMarkedWeight: resolved.notMarkedWeight,
       submissionTime: displayTime(row.submission_time),
       remarks: hasManualAttendance
         ? row.remarks
-        : hasApprovedLeave
+        : (resolved.hasFullDayLeave
           ? 'அங்கீகரிக்கப்பட்ட விடுப்பு (Approved Leave)'
-          : null,
+          : null),
       updatedAt: row.updated_at ? dateIso(row.updated_at) : null,
       updatedBy: row.updated_by || (hasManualAttendance ? 'Self (Staff Portal)' : null)
     };
   });
   const summary = {
     totalStaff: formatted.length,
-    presentCount: formatted.filter((row) => row.status === 'present').length,
-    absentCount: formatted.filter((row) => row.status === 'absent').length,
-    leaveCount: formatted.filter((row) => row.status === 'leave').length,
-    notMarkedCount: formatted.filter((row) => row.status === 'not_marked').length
+    presentCount: roundAttendanceCount(formatted.reduce((sum, row) => sum + row.presentWeight, 0)),
+    absentCount: roundAttendanceCount(formatted.reduce((sum, row) => sum + row.absentWeight, 0)),
+    leaveCount: roundAttendanceCount(formatted.reduce((sum, row) => sum + row.leaveWeight, 0)),
+    notMarkedCount: roundAttendanceCount(formatted.reduce((sum, row) => sum + row.notMarkedWeight, 0))
   };
   const records = formatted.filter((row) =>
-    (!status || status === 'all' || row.status === status) &&
+    (!status || status === 'all' || row.status === status || (status === 'leave' && row.hasHalfDayLeave)) &&
     (!role || role === 'all' || row.roleCategory === role || (row.staffRole && row.staffRole.toLowerCase() === role.toLowerCase())) &&
     (!search || `${row.staffNameEnglish} ${row.staffNameTamil || ''} ${row.designation || ''}`.toLowerCase().includes(search.toLowerCase()))
   );
@@ -577,12 +663,29 @@ const getStaffMonthlyAttendance = async (staffIdOrCode, { year, month, monthInde
     recordMap.set(dKey, att);
   }
 
-  const approvedLeaveDates = new Set();
+  const approvedLeaveByDate = new Map();
   for (const l of leaveRows) {
-    const start = new Date(l.start_date);
-    const end = new Date(l.end_date);
-    for (let cur = new Date(start); cur <= end; cur.setDate(cur.getDate() + 1)) {
-      approvedLeaveDates.add(cur.toISOString().slice(0, 10));
+    const startKey = toIsoDateKey(l.start_date);
+    const endKey = toIsoDateKey(l.end_date) || startKey;
+    const durationUpper = String(l.leave_duration || 'FULL_DAY').toUpperCase();
+    const periodUpper = l.half_day_period ? String(l.half_day_period).toUpperCase() : null;
+    const start = new Date(`${startKey}T00:00:00Z`);
+    const end = new Date(`${endKey}T00:00:00Z`);
+    for (let cur = new Date(start); cur <= end; cur.setUTCDate(cur.getUTCDate() + 1)) {
+      const key = cur.toISOString().slice(0, 10);
+      const entry = approvedLeaveByDate.get(key) || {
+        hasFullDayLeave: false,
+        hasFirstHalfLeave: false,
+        hasSecondHalfLeave: false
+      };
+      if (durationUpper === 'HALF_DAY' && periodUpper === 'FIRST_HALF') {
+        entry.hasFirstHalfLeave = true;
+      } else if (durationUpper === 'HALF_DAY' && periodUpper === 'SECOND_HALF') {
+        entry.hasSecondHalfLeave = true;
+      } else {
+        entry.hasFullDayLeave = true;
+      }
+      approvedLeaveByDate.set(key, entry);
     }
   }
 
@@ -596,47 +699,53 @@ const getStaffMonthlyAttendance = async (staffIdOrCode, { year, month, monthInde
   for (let day = 1; day <= totalDaysInMonth; day++) {
     const dKey = `${targetYear}-${String(mIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     const existing = recordMap.get(dKey);
+    const leaveInfo = approvedLeaveByDate.get(dKey) || null;
+    const resolved = resolveDayAttendanceState({
+      manualStatus: existing?.status || null,
+      leaveInfo
+    });
 
-    let status = 'not_marked';
-    let submissionTime = null;
-    let remarks = null;
-    let updatedAt = null;
-    let updatedBy = null;
-    let isLeave = false;
+    const submissionTime = existing ? displayTime(existing.submission_time) : null;
+    const remarks = existing
+      ? existing.remarks
+      : (resolved.hasFullDayLeave
+        ? 'அங்கீகரிக்கப்பட்ட விடுப்பு (Approved Leave)'
+        : null);
+    const updatedAt = existing && existing.updated_at ? dateIso(existing.updated_at) : null;
+    const updatedBy = existing ? (existing.updater_name || null) : null;
 
-    if (existing) {
-      status = existing.status.toLowerCase();
-      submissionTime = displayTime(existing.submission_time);
-      remarks = existing.remarks;
-      updatedAt = existing.updated_at ? dateIso(existing.updated_at) : null;
-      updatedBy = existing.updater_name || null;
-      if (status === 'leave') isLeave = true;
-    } else if (approvedLeaveDates.has(dKey)) {
-      status = 'leave';
-      isLeave = true;
-      remarks = 'அங்கீகரிக்கப்பட்ட விடுப்பு (Approved Leave)';
-    }
-
-    if (status === 'present') presentCount++;
-    else if (status === 'absent') absentCount++;
-    else if (status === 'leave') leaveCount++;
-    else notMarkedCount++;
+    presentCount += resolved.presentWeight;
+    absentCount += resolved.absentWeight;
+    leaveCount += resolved.leaveWeight;
+    notMarkedCount += resolved.notMarkedWeight;
 
     records.push({
       id: `${staff.id}_${dKey}`,
       staffId: String(staff.id),
       dateKey: dKey,
       dayNumber: day,
-      status,
+      status: resolved.status,
       submissionTime,
       remarks,
-      isLeave,
+      isLeave: resolved.isLeave,
+      hasHalfDayLeave: resolved.hasHalfDayLeave,
+      leaveDuration: resolved.leaveDuration,
+      halfDayPeriod: resolved.halfDayPeriod,
+      presentWeight: resolved.presentWeight,
+      absentWeight: resolved.absentWeight,
+      leaveWeight: resolved.leaveWeight,
+      notMarkedWeight: resolved.notMarkedWeight,
       updatedAt,
       updatedBy
     });
   }
 
-  const markedDaysCount = presentCount + absentCount + leaveCount;
+  presentCount = roundAttendanceCount(presentCount);
+  absentCount = roundAttendanceCount(absentCount);
+  leaveCount = roundAttendanceCount(leaveCount);
+  notMarkedCount = roundAttendanceCount(notMarkedCount);
+
+  const markedDaysCount = roundAttendanceCount(presentCount + absentCount + leaveCount);
   const attendancePercentage = markedDaysCount > 0
     ? Math.round((presentCount / markedDaysCount) * 100)
     : 0;
@@ -713,8 +822,20 @@ const submitAttendance = async (input, userId) => {
 };
 
 const formatLeave = (row) => {
-  const start = new Date(`${row.start_date}T00:00:00Z`);
-  const end = new Date(`${row.end_date}T00:00:00Z`);
+  const startDate = toIsoDateKey(row.start_date);
+  const endDate = toIsoDateKey(row.end_date) || startDate;
+  const start = new Date(`${startDate}T00:00:00Z`);
+  const end = new Date(`${endDate}T00:00:00Z`);
+  const durationUpper = String(row.leave_duration || 'FULL_DAY').toUpperCase() === 'HALF_DAY'
+    ? 'HALF_DAY'
+    : 'FULL_DAY';
+  const periodUpper = durationUpper === 'HALF_DAY' && row.half_day_period
+    ? String(row.half_day_period).toUpperCase()
+    : null;
+  const totalDays = durationUpper === 'HALF_DAY'
+    ? 0.5
+    : Math.max(1, Math.floor((end - start) / 86400000) + 1);
+
   return {
     id: String(row.id),
     staffId: String(row.staff_id),
@@ -722,11 +843,13 @@ const formatLeave = (row) => {
     staffNameTamil: row.name_tamil,
     designation: row.designation,
     designationTamil: row.designation,
-    startDate: String(row.start_date).slice(0, 10),
-    endDate: String(row.end_date).slice(0, 10),
-    totalDays: Math.floor((end - start) / 86400000) + 1,
+    startDate,
+    endDate,
+    totalDays,
     leaveType: row.leave_type,
     leaveTypeLabelTamil: row.leave_type,
+    leaveDuration: durationUpper.toLowerCase(),
+    halfDayPeriod: periodUpper ? periodUpper.toLowerCase() : null,
     reason: row.reason,
     status: row.status.toLowerCase(),
     appliedAt: String(row.created_at).slice(0, 10),
@@ -737,7 +860,10 @@ const formatLeave = (row) => {
 };
 
 const getLeaveRequests = async (status = 'all') => {
-  const data = await projectModel.listLeaveRequests(status);
+  const [data, workingHours] = await Promise.all([
+    projectModel.listLeaveRequests(status),
+    projectModel.getAshramWorkingHours().catch(() => ({ morningHours: null, eveningHours: null }))
+  ]);
   return {
     counts: {
       all: Number(data.counts.all_count || 0),
@@ -745,6 +871,13 @@ const getLeaveRequests = async (status = 'all') => {
       approved: Number(data.counts.approved_count || 0),
       rejected: Number(data.counts.rejected_count || 0)
     },
+    dayCounts: {
+      all: roundAttendanceCount(data.counts.all_days || 0),
+      pending: roundAttendanceCount(data.counts.pending_days || 0),
+      approved: roundAttendanceCount(data.counts.approved_days || 0),
+      rejected: roundAttendanceCount(data.counts.rejected_days || 0)
+    },
+    workingHours,
     leaves: data.leaves.map(formatLeave)
   };
 };
@@ -752,7 +885,10 @@ const getLeaveRequests = async (status = 'all') => {
 const getStaffLeaveRequests = async (userId, status = 'all') => {
   const staff = await projectModel.getStaffByUserId(userId);
   if (!staff) throw ApiError.forbidden('Only a registered staff member can view their leave requests.');
-  const data = await projectModel.listLeaveRequests(status, staff.id);
+  const [data, workingHours] = await Promise.all([
+    projectModel.listLeaveRequests(status, staff.id),
+    projectModel.getAshramWorkingHours().catch(() => ({ morningHours: null, eveningHours: null }))
+  ]);
   return {
     counts: {
       all: Number(data.counts.all_count || 0),
@@ -760,6 +896,13 @@ const getStaffLeaveRequests = async (userId, status = 'all') => {
       approved: Number(data.counts.approved_count || 0),
       rejected: Number(data.counts.rejected_count || 0)
     },
+    dayCounts: {
+      all: roundAttendanceCount(data.counts.all_days || 0),
+      pending: roundAttendanceCount(data.counts.pending_days || 0),
+      approved: roundAttendanceCount(data.counts.approved_days || 0),
+      rejected: roundAttendanceCount(data.counts.rejected_days || 0)
+    },
+    workingHours,
     leaves: data.leaves.map(formatLeave)
   };
 };
@@ -767,20 +910,59 @@ const getStaffLeaveRequests = async (userId, status = 'all') => {
 const applyLeave = async (input, userId, conn = null) => {
   const staff = await projectModel.getStaffByUserId(userId);
   if (!staff) throw ApiError.forbidden('Only a registered staff member can apply for leave.');
-  const result = await projectModel.createLeaveRequest({ ...input, staffId: staff.id }, conn);
+
+  const rawDuration = input.leaveDuration ? String(input.leaveDuration).trim().toUpperCase() : 'FULL_DAY';
+  if (!['FULL_DAY', 'HALF_DAY'].includes(rawDuration)) {
+    throw ApiError.badRequest('leaveDuration must be FULL_DAY or HALF_DAY.');
+  }
+
+  const rawPeriod = input.halfDayPeriod !== undefined && input.halfDayPeriod !== null && String(input.halfDayPeriod).trim() !== ''
+    ? String(input.halfDayPeriod).trim().toUpperCase()
+    : null;
+
+  if (rawDuration === 'HALF_DAY') {
+    if (!['FIRST_HALF', 'SECOND_HALF'].includes(rawPeriod)) {
+      throw ApiError.badRequest('halfDayPeriod (FIRST_HALF or SECOND_HALF) is required for half-day leave.');
+    }
+    if (input.endDate && input.endDate !== input.startDate) {
+      throw ApiError.badRequest('Half-day leave must apply to a single date (startDate and endDate must match).');
+    }
+  } else if (rawPeriod !== null) {
+    throw ApiError.badRequest('halfDayPeriod must be null for full-day leave requests.');
+  }
+
+  const effectiveEndDate = rawDuration === 'HALF_DAY' ? input.startDate : input.endDate;
+  if (!effectiveEndDate || effectiveEndDate < input.startDate) {
+    throw ApiError.badRequest('endDate must be on or after startDate.');
+  }
+
+  const result = await projectModel.createLeaveRequest({
+    ...input,
+    endDate: effectiveEndDate,
+    leaveDuration: rawDuration,
+    halfDayPeriod: rawPeriod,
+    staffId: staff.id
+  }, conn);
+
   if (result.conflict) {
     throw new ApiError(409, 'குறிப்பிட்ட தேதிகளில் ஏற்கனவே மற்றொரு விடுப்பு விண்ணப்பம் பதிவில் உள்ளது.', true, {
-      dateRange: 'You already have an active leave request covering these dates.'
+      dateRange: 'You already have an active leave request covering this date/period.'
     });
   }
-  const totalDays = Math.floor((new Date(`${input.endDate}T00:00:00Z`) - new Date(`${input.startDate}T00:00:00Z`)) / 86400000) + 1;
+
+  const totalDays = rawDuration === 'HALF_DAY'
+    ? 0.5
+    : Math.floor((new Date(`${effectiveEndDate}T00:00:00Z`) - new Date(`${input.startDate}T00:00:00Z`)) / 86400000) + 1;
+
   return {
     id: String(result.id),
     staffId: String(staff.id),
     startDate: input.startDate,
-    endDate: input.endDate,
+    endDate: effectiveEndDate,
     totalDays,
     leaveType: input.leaveType,
+    leaveDuration: rawDuration.toLowerCase(),
+    halfDayPeriod: rawPeriod ? rawPeriod.toLowerCase() : null,
     reason: input.reason,
     status: 'pending',
     appliedAt: dateKeyToday()
@@ -795,9 +977,15 @@ const decideLeave = async ({ leaveId, decision, adminRemarks }, user, conn = nul
     decidedBy: user.id
   }, conn);
   if (!row) throw new ApiError(409, 'Leave request is not pending.');
+  const durationUpper = String(row.leave_duration || 'FULL_DAY').toUpperCase();
+  const periodUpper = durationUpper === 'HALF_DAY' && row.half_day_period
+    ? String(row.half_day_period).toUpperCase()
+    : null;
   return {
     leaveId: String(row.id),
     status: row.status.toLowerCase(),
+    leaveDuration: durationUpper.toLowerCase(),
+    halfDayPeriod: periodUpper ? periodUpper.toLowerCase() : null,
     decidedAt: dateIso(row.decided_at),
     decidedBy: user.nameTamil || user.nameEnglish || String(user.id),
     adminRemarks: row.admin_remarks
@@ -808,6 +996,27 @@ const getStaffDashboard = async (userId) => {
   const staff = await projectModel.getStaffByUserId(userId);
   if (!staff) throw ApiError.forbidden('Staff profile is not configured.');
   const data = await projectModel.getStaffDashboard(staff.id, dateKeyToday());
+
+  const leaveInfo = {
+    hasFullDayLeave: false,
+    hasFirstHalfLeave: false,
+    hasSecondHalfLeave: false
+  };
+  for (const lv of data.approvedLeaves || []) {
+    const dur = String(lv.leave_duration || 'FULL_DAY').toUpperCase();
+    const per = lv.half_day_period ? String(lv.half_day_period).toUpperCase() : null;
+    if (dur === 'HALF_DAY' && per === 'FIRST_HALF') leaveInfo.hasFirstHalfLeave = true;
+    else if (dur === 'HALF_DAY' && per === 'SECOND_HALF') leaveInfo.hasSecondHalfLeave = true;
+    else leaveInfo.hasFullDayLeave = true;
+  }
+
+  const resolvedToday = resolveDayAttendanceState({
+    manualStatus: data.attendance ? data.attendance.status : null,
+    leaveInfo
+  });
+
+  const isMarked = Boolean(data.attendance) || resolvedToday.hasFullDayLeave;
+
   return {
     profile: {
       id: String(staff.id),
@@ -821,10 +1030,18 @@ const getStaffDashboard = async (userId) => {
       designationTamil: staff.designation,
       traditionTamil: staff.tradition
     },
+    workingHours: data.workingHours || { morningHours: null, eveningHours: null },
     todayAttendance: {
-      isMarked: Boolean(data.attendance),
-      status: data.attendance ? data.attendance.status.toLowerCase() : null,
+      isMarked,
+      status: isMarked ? resolvedToday.status : null,
+      isLeave: resolvedToday.isLeave,
+      hasHalfDayLeave: resolvedToday.hasHalfDayLeave,
+      leaveDuration: resolvedToday.leaveDuration,
+      halfDayPeriod: resolvedToday.halfDayPeriod,
       submissionTime: data.attendance ? displayTime(data.attendance.submission_time) : null,
+      remarks: data.attendance
+        ? data.attendance.remarks
+        : (resolvedToday.hasFullDayLeave ? 'அங்கீகரிக்கப்பட்ட விடுப்பு (Approved Leave)' : null),
       isSealed: Boolean(data.attendance && data.attendance.is_sealed)
     },
     counts: {
